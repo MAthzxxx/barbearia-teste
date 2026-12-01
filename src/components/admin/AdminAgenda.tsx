@@ -828,7 +828,8 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ currentUser }) => {
   };
 
   return (
-    <div className="max-w-3xl mx-auto space-y-2.5 pb-6 animate-fadeIn">
+    <div className="w-full max-w-3xl mx-auto flex-1 flex flex-col animate-fadeIn">
+      <div className="space-y-2.5">
       {/* ================= 1. CABEÇALHO COMPACTO + HISTÓRICO DISCRETO + ÍCONES ================= */}
       <div className="flex items-center justify-between gap-2 px-0.5">
         <div className="min-w-0">
@@ -999,54 +1000,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ currentUser }) => {
         </div>
       )}
 
-      {/* ================= 2. RESUMO SUPERIOR COMPACTO (ATENDIDOS HOJE + A ATENDER + RECEBIDO HOJE) ================= */}
-      <div className="bg-bg-card border border-border-discrete/80 rounded-2xl overflow-hidden">
-        <div className="grid grid-cols-2 divide-x divide-border-discrete/50 py-2 text-center">
-          <button
-            type="button"
-            onClick={() => {
-              setIsHistoryView(false);
-              setStatusFilter(statusFilter === 'completed' ? 'all' : 'completed');
-            }}
-            className="px-3 transition-opacity hover:opacity-90 active:scale-[0.98]"
-          >
-            <span className="text-[10px] uppercase tracking-wider font-semibold text-emerald-400/90 block leading-none">
-              Atendidos hoje
-            </span>
-            <span className="text-lg font-extrabold font-display text-emerald-400 mt-1 block leading-none">
-              {summaryMetrics.completedToday}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setIsHistoryView(false);
-              setStatusFilter(statusFilter === 'confirmed' ? 'all' : 'confirmed');
-            }}
-            className="px-3 transition-opacity hover:opacity-90 active:scale-[0.98]"
-          >
-            <span className="text-[10px] uppercase tracking-wider font-semibold text-gold/90 block leading-none">
-              A atender
-            </span>
-            <span className="text-lg font-extrabold font-display text-gold mt-1 block leading-none">
-              {summaryMetrics.toAttend}
-            </span>
-          </button>
-        </div>
-
-        {/* Rodapé financeiro enxuto: somente valor recebido */}
-        <div className="px-3.5 py-1.5 bg-bg-secondary/35 border-t border-border-discrete/50 flex items-center justify-between text-[11px]">
-          <span className="text-neutral-400">
-            Recebido {summaryMetrics.receivedPeriodLabel === 'hoje' ? 'hoje' : `(${summaryMetrics.receivedPeriodLabel})`}
-          </span>
-          <span className="font-bold text-emerald-400 font-display text-xs">
-            {formatCurrency(summaryMetrics.receivedRevenue)}
-          </span>
-        </div>
-      </div>
-
-      {/* ================= 3. BOTÃO NOVO AGENDAMENTO ================= */}
+      {/* ================= 2. BOTÃO NOVO AGENDAMENTO ================= */}
       <button
         type="button"
         onClick={() => setIsNewModalOpen(true)}
@@ -1056,7 +1010,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ currentUser }) => {
         <span>Novo agendamento</span>
       </button>
 
-      {/* ================= 4. CHIPS DE FILTROS ATIVOS (EXIBIDOS SOMENTE QUANDO FILTRADO) ================= */}
+      {/* ================= 3. CHIPS DE FILTROS ATIVOS (EXIBIDOS SOMENTE QUANDO FILTRADO) ================= */}
       {(selectedDateFilter || (!isHistoryView && hasNonDefaultFilter)) && (
         <div className="flex items-center gap-1.5 flex-wrap px-0.5">
           {selectedDateFilter && (
@@ -1084,7 +1038,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ currentUser }) => {
         </div>
       )}
 
-      {/* ================= 5. LISTA CRONOLÓGICA AGRUPADA POR DATA ================= */}
+      {/* ================= 4. LISTA CRONOLÓGICA AGRUPADA POR DATA ================= */}
       {groupedAppointments.length === 0 ? (
         <div className="py-10 px-6 text-center bg-bg-card border border-border-discrete/80 rounded-2xl space-y-2 animate-fadeIn">
           <div className="w-10 h-10 rounded-2xl bg-bg-secondary border border-border-discrete flex items-center justify-center text-gold/80 mx-auto">
@@ -1163,6 +1117,57 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ currentUser }) => {
           )}
         </div>
       )}
+
+      </div>
+
+      {/* ================= 5. CARD DE INDICADORES (A ATENDER + ATENDIDOS HOJE + RECEBIDO HOJE) ================= */}
+      <div className="mt-auto pt-4">
+        <div className="bg-bg-card border border-border-discrete/80 rounded-2xl overflow-hidden">
+          <div className="grid grid-cols-2 divide-x divide-border-discrete/50 py-2 text-center">
+            <button
+              type="button"
+              onClick={() => {
+                setIsHistoryView(false);
+                setStatusFilter(statusFilter === 'confirmed' ? 'all' : 'confirmed');
+              }}
+              className="px-3 transition-opacity hover:opacity-90 active:scale-[0.98]"
+            >
+              <span className="text-[10px] uppercase tracking-wider font-semibold text-gold/90 block leading-none">
+                A atender
+              </span>
+              <span className="text-lg font-extrabold font-display text-gold mt-1 block leading-none">
+                {summaryMetrics.toAttend}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setIsHistoryView(false);
+                setStatusFilter(statusFilter === 'completed' ? 'all' : 'completed');
+              }}
+              className="px-3 transition-opacity hover:opacity-90 active:scale-[0.98]"
+            >
+              <span className="text-[10px] uppercase tracking-wider font-semibold text-emerald-400/90 block leading-none">
+                Atendidos hoje
+              </span>
+              <span className="text-lg font-extrabold font-display text-emerald-400 mt-1 block leading-none">
+                {summaryMetrics.completedToday}
+              </span>
+            </button>
+          </div>
+
+          {/* Rodapé financeiro enxuto: somente valor recebido */}
+          <div className="px-3.5 py-1.5 bg-bg-secondary/35 border-t border-border-discrete/50 flex items-center justify-between text-[11px]">
+            <span className="text-neutral-400">
+              Recebido {summaryMetrics.receivedPeriodLabel === 'hoje' ? 'hoje' : `(${summaryMetrics.receivedPeriodLabel})`}
+            </span>
+            <span className="font-bold text-emerald-400 font-display text-xs">
+              {formatCurrency(summaryMetrics.receivedRevenue)}
+            </span>
+          </div>
+        </div>
+      </div>
 
       {/* ================= MODAIS PRESERVADOS ================= */}
 

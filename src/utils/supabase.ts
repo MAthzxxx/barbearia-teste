@@ -1,7 +1,11 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
-const supabaseKey = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || '').trim();
+const supabaseKey = (
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  import.meta.env.VITE_SUPABASE_ANON_KEY ||
+  ''
+).trim();
 
 const AUTH_PERSIST_MODE_KEY = 'barberstudio_auth_persist_mode';
 
@@ -128,6 +132,12 @@ const dynamicAuthStorage = {
  * Indica se as variáveis públicas do Supabase estão configuradas no ambiente atual.
  */
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseKey);
+
+if (!isSupabaseConfigured && typeof console !== 'undefined') {
+  console.error(
+    '[Supabase] Variáveis de ambiente ausentes no build (VITE_SUPABASE_URL e/ou VITE_SUPABASE_PUBLISHABLE_KEY). Configure-as na Vercel (Settings -> Environment Variables) e faça um novo Redeploy.'
+  );
+}
 
 /**
  * Cliente Supabase singleton configurado exclusivamente com a chave publicável (anon/publishable).

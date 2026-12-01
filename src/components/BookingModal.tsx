@@ -194,7 +194,6 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     const saved = clientAreaService.getSavedProfile();
     return saved ? saved.rememberDevice : true;
   });
-  const [reminderConsent, setReminderConsent] = useState<boolean>(true);
   const [hasSavedProfile, setHasSavedProfile] = useState<boolean>(() => Boolean(clientAreaService.getSavedProfile()));
   const [tokenCopied, setTokenCopied] = useState<boolean>(false);
   const [isCompletedPreview, setIsCompletedPreview] = useState(false);
@@ -429,7 +428,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
           dateKey: selectedDay.dateKey,
           dateDisplay: `${selectedDay.weekdayLabel} ${selectedDay.dayAndMonth}`,
           time: selectedTime,
-          reminderConsent,
+          reminderConsent: true,
           paymentStatus: usePixPrepayment ? 'awaiting_payment' : 'pay_at_venue',
           paymentMethod: usePixPrepayment ? 'pix' : undefined,
         },
@@ -920,28 +919,6 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                       />
                       <span className="text-[11px] text-[#D4D4D4] group-hover:text-white transition-colors">
                         Lembrar meus dados neste dispositivo
-                      </span>
-                    </label>
-
-                    {/* Consentimento para lembretes automáticos pelo WhatsApp */}
-                    <label className="flex items-center gap-2.5 cursor-pointer select-none group">
-                      <span
-                        className={`w-4 h-4 rounded flex items-center justify-center border transition-all shrink-0 ${
-                          reminderConsent
-                            ? 'bg-[#25D366] border-[#25D366] text-black'
-                            : 'bg-bg-secondary border-border-discrete group-hover:border-[#25D366]/50'
-                        }`}
-                      >
-                        {reminderConsent && <Check className="w-3 h-3 stroke-[3]" />}
-                      </span>
-                      <input
-                        type="checkbox"
-                        checked={reminderConsent}
-                        onChange={(e) => setReminderConsent(e.target.checked)}
-                        className="sr-only"
-                      />
-                      <span className="text-[11px] text-[#D4D4D4] group-hover:text-white transition-colors">
-                        Desejo receber lembrete automático deste horário pelo WhatsApp
                       </span>
                     </label>
 

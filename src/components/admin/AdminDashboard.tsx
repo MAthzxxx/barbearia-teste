@@ -175,7 +175,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       </nav>
 
       {/* 3. Main Dashboard Body - pb-28 ensures fixed mobile bottom bar never covers content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-3.5 sm:p-6 pb-28 md:pb-8">
+      <main
+        className={`flex-1 max-w-7xl w-full mx-auto p-3.5 sm:p-6 ${
+          activeTab === 'agenda'
+            ? 'flex flex-col pb-[calc(88px+env(safe-area-inset-bottom))] md:pb-5'
+            : 'pb-28 md:pb-8'
+        }`}
+      >
         {activeTab === 'agenda' && <AdminAgenda currentUser={currentUser} />}
 
         {activeTab === 'billing' && <AdminBilling currentUser={currentUser} />}
