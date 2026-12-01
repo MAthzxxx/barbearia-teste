@@ -1,0 +1,82 @@
+# ==============================================================================
+# Dependências e arquivos de build
+# ==============================================================================
+node_modules/
+dist/
+dist-ssr/
+build/
+.vite/
+.cache/
+*.tsbuildinfo
+
+# ==============================================================================
+# Variáveis de ambiente, chaves de API, certificados e senhas
+# ==============================================================================
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.jks
+secrets/
+*secret*
+*credentials*.json
+*service-account*.json
+
+# ==============================================================================
+# Dados reais de clientes, agendamentos, lembretes e bancos locais
+# ==============================================================================
+server/data/
+server/data/*.json
+*-store.json
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.sql.gz
+*.dump
+
+# ==============================================================================
+# Sessões do WhatsApp, Evolution API e instâncias locais
+# ==============================================================================
+instances/
+evolution_instances/
+sessions/
+whatsapp-sessions/
+auth_info_baileys/
+.wwebjs_auth/
+.wwebjs_cache/
+
+# ==============================================================================
+# Cloudflare Pages / Wrangler / Cloudflare Tunnel (credenciais locais)
+# ==============================================================================
+.wrangler/
+.cloudflared/
+*tunnel-credentials*.json
+
+# ==============================================================================
+# Logs, sistema operacional e editores
+# ==============================================================================
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
