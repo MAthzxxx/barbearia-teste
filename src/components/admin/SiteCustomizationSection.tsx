@@ -52,6 +52,8 @@ export const SiteCustomizationSection: React.FC<SiteCustomizationSectionProps> =
   const [googleMapsUrl, setGoogleMapsUrl] = useState('');
 
   const [isUploading, setIsUploading] = useState<'logo' | 'banner' | 'gallery' | null>(null);
+  const [isLoadingSettings, setIsLoadingSettings] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isSaved, setIsSaved] = useState(false);
@@ -63,18 +65,41 @@ export const SiteCustomizationSection: React.FC<SiteCustomizationSectionProps> =
   const [replacingGalleryId, setReplacingGalleryId] = useState<string | null>(null);
 
   useEffect(() => {
-    const current = siteConfigService.getSettings(barbershopId);
-    setName(current.name);
-    setLogoUrl(current.logoUrl);
-    setBannerImageUrl(current.bannerImageUrl);
-    setGalleryImages(current.galleryImages || []);
-    setHomeTitle(current.homeTitle);
-    setHomeDescription(current.homeDescription);
-    setFullAddress(current.fullAddress);
-    setWhatsappPhone(current.whatsappPhone);
-    setInstagram(current.instagram);
-    setFacebook(current.facebook);
-    setGoogleMapsUrl(current.googleMapsUrl);
+    let active = true;
+
+    const applySettings = (current: ReturnType<typeof siteConfigService.getSettings>) => {
+      setName(current.name);
+      setLogoUrl(current.logoUrl);
+      setBannerImageUrl(current.bannerImageUrl);
+      setGalleryImages(current.galleryImages || []);
+      setHomeTitle(current.homeTitle);
+      setHomeDescription(current.homeDescription);
+      setFullAddress(current.fullAddress);
+      setWhatsappPhone(current.whatsappPhone);
+      setInstagram(current.instagram);
+      setFacebook(current.facebook);
+      setGoogleMapsUrl(current.googleMapsUrl);
+    };
+
+    applySettings(siteConfigService.getSettings(barbershopId));
+    setIsLoadingSettings(true);
+
+    siteConfigService
+      .fetchSettings(barbershopId, true)
+      .then(({ settings, error }) => {
+        if (!active) return;
+        applySettings(settings);
+        if (error) {
+          setSaveError(error);
+        }
+      })
+      .finally(() => {
+        if (active) setIsLoadingSettings(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, [barbershopId]);
 
   const handleSingleImageUpload = async (
@@ -89,15 +114,16 @@ export const SiteCustomizationSection: React.FC<SiteCustomizationSectionProps> =
     setSaveError(null);
     setIsUploading(preset);
     try {
-      const res = await siteConfigService.uploadImage(file, preset);
-      if (!res.valid || !res.dataUrl) {
+      const res = await siteConfigService.uploadImage(file, preset, barbershopId);
+      const uploadedUrl = res.url || res.dataUrl;
+      if (!res.valid || !uploadedUrl) {
         setUploadError(res.error || 'Arquivo inválido.');
         return;
       }
       if (preset === 'logo') {
-        setLogoUrl(res.dataUrl);
+        setLogoUrl(uploadedUrl);
       } else {
-        setBannerImageUrl(res.dataUrl);
+        setBannerImageUrl(uploadedUrl);
       }
     } finally {
       setIsUploading(null);
@@ -124,14 +150,15 @@ export const SiteCustomizationSection: React.FC<SiteCustomizationSectionProps> =
     try {
       const added: BarbershopGalleryItem[] = [];
       for (const file of filesToProcess) {
-        const res = await siteConfigService.uploadImage(file, 'gallery');
-        if (!res.valid || !res.dataUrl) {
-          setUploadError(res.error || `Falha ao processar "${file.name}".`);
+        const res = await siteConfigService.uploadImage(file, 'gallery', barbershopId);
+        const uploadedUrl = res.url || res.dataUrl;
+        if (!res.valid || !uploadedUrl) {
+          setUploadError(res.error || `Falha ao enviar "${file.name}".`);
           continue;
         }
         added.push({
           id: `gal_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-          url: res.dataUrl,
+          url: uploadedUrl,
           createdAt: new Date().toISOString(),
         });
       }
@@ -156,13 +183,14 @@ export const SiteCustomizationSection: React.FC<SiteCustomizationSectionProps> =
     setIsUploading('gallery');
 
     try {
-      const res = await siteConfigService.uploadImage(file, 'gallery');
-      if (!res.valid || !res.dataUrl) {
+      const res = await siteConfigService.uploadImage(file, 'gallery', barbershopId);
+      const uploadedUrl = res.url || res.dataUrl;
+      if (!res.valid || !uploadedUrl) {
         setUploadError(res.error || 'Arquivo inválido.');
         return;
       }
       setGalleryImages((prev) =>
-        prev.map((item) => (item.id === targetId ? { ...item, url: res.dataUrl! } : item))
+        prev.map((item) => (item.id === targetId ? { ...item, url: uploadedUrl } : item))
       );
     } finally {
       setIsUploading(null);
@@ -173,36 +201,43 @@ export const SiteCustomizationSection: React.FC<SiteCustomizationSectionProps> =
     setGalleryImages((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving || isUploading) return;
+
     setSaveError(null);
     setUploadError(null);
+    setIsSaving(true);
 
-    const res = siteConfigService.saveSettings(
-      barbershopId,
-      {
-        name,
-        logoUrl,
-        bannerImageUrl,
-        galleryImages,
-        homeTitle,
-        homeDescription,
-        fullAddress,
-        whatsappPhone,
-        instagram,
-        facebook,
-        googleMapsUrl,
-      },
-      currentUser
-    );
+    try {
+      const res = await siteConfigService.saveSettings(
+        barbershopId,
+        {
+          name,
+          logoUrl,
+          bannerImageUrl,
+          galleryImages,
+          homeTitle,
+          homeDescription,
+          fullAddress,
+          whatsappPhone,
+          instagram,
+          facebook,
+          googleMapsUrl,
+        },
+        currentUser
+      );
 
-    if (!res.success) {
-      setSaveError(res.error || 'Não foi possível salvar as alterações.');
-      return;
+      if (!res.success) {
+        setSaveError(res.error || 'Não foi possível salvar as alterações.');
+        return;
+      }
+
+      setIsSaved(true);
+      setTimeout(() => setIsSaved(false), 3000);
+    } finally {
+      setIsSaving(false);
     }
-
-    setIsSaved(true);
-    setTimeout(() => setIsSaved(false), 3000);
   };
 
   const handlePreview = () => {
@@ -659,11 +694,20 @@ export const SiteCustomizationSection: React.FC<SiteCustomizationSectionProps> =
 
             <button
               type="submit"
-              disabled={Boolean(isUploading)}
+              disabled={Boolean(isUploading) || isSaving || isLoadingSettings}
               className="py-2.5 px-5 rounded-xl text-xs font-bold bg-gradient-to-r from-gold via-gold-light to-gold text-black shadow-gold-sm hover:opacity-95 active:scale-[0.98] transition-all flex items-center justify-center gap-2 disabled:opacity-50"
             >
-              <Save className="w-4 h-4 stroke-[2.5]" />
-              <span>Salvar alterações</span>
+              {isSaving ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Salvando...</span>
+                </>
+              ) : (
+                <>
+                  <Save className="w-4 h-4 stroke-[2.5]" />
+                  <span>Salvar alterações</span>
+                </>
+              )}
             </button>
           </div>
         </form>

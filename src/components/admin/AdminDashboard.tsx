@@ -9,21 +9,32 @@ import {
 import { AdminAgenda } from './AdminAgenda';
 import { AdminBilling } from './AdminBilling';
 import { AdminSettings } from './AdminSettings';
-import { authService, AdminUser } from '../../services/authService';
+import { AdminUser } from '../../services/authService';
 import { siteConfigService, DEFAULT_BARBERSHOP_ID } from '../../services/siteConfigService';
+import { appointmentService } from '../../services/appointmentService';
+import { servicesService } from '../../services/servicesService';
+import { scheduleService } from '../../services/scheduleService';
+import { pixPaymentService } from '../../services/pixPaymentService';
+import { cancellationPolicyService } from '../../services/cancellationPolicyService';
+import { whatsappService } from '../../services/whatsappService';
 
 interface AdminDashboardProps {
+  currentUser: AdminUser;
   onExit: () => void;
-  onLogout: () => void;
+  onLogout: () => void | Promise<void>;
 }
 
 type AdminTab = 'agenda' | 'billing' | 'settings';
 
-export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExit, onLogout }) => {
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({
+  currentUser,
+  onExit,
+  onLogout,
+}) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('agenda');
   const [settingsResetCounter, setSettingsResetCounter] = useState(0);
-  const currentUser: AdminUser = authService.getUser();
-  const barbershopId = currentUser.barbershopId || DEFAULT_BARBERSHOP_ID;
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const barbershopId = currentUser?.barbershopId || DEFAULT_BARBERSHOP_ID;
   const [barbershopName, setBarbershopName] = useState<string>(() =>
     siteConfigService.getMergedBarbershopConfig(barbershopId).name
   );
@@ -32,13 +43,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExit, onLogout
     const syncName = () => {
       setBarbershopName(siteConfigService.getMergedBarbershopConfig(barbershopId).name);
     };
+    syncName();
+    void siteConfigService.fetchSettings(barbershopId);
+    const unsubscribeRealtime = siteConfigService.subscribeRealtime(barbershopId);
+
+    const barberId = currentUser?.barberId;
+    if (barberId) {
+      void Promise.allSettled([
+        appointmentService.fetchBarberAppointments(barberId),
+        servicesService.fetchServicesByBarber(barberId),
+        scheduleService.fetchSchedule(barberId),
+        pixPaymentService.fetchSettings(barberId),
+        cancellationPolicyService.fetchPolicy(barberId),
+        whatsappService.fetchSettings(barberId),
+      ]);
+    }
+
     window.addEventListener('barberstudio_site_config_updated', syncName);
-    window.addEventListener('storage', syncName);
     return () => {
+      unsubscribeRealtime();
       window.removeEventListener('barberstudio_site_config_updated', syncName);
-      window.removeEventListener('storage', syncName);
     };
-  }, [barbershopId]);
+  }, [barbershopId, currentUser?.barberId]);
+
+  if (!currentUser) {
+    return null;
+  }
 
   const navItems = [
     { id: 'agenda' as AdminTab, label: 'Agenda', fullLabel: 'Agenda', icon: Calendar },
@@ -99,12 +129,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExit, onLogout
             </button>
 
             <button
-              onClick={onLogout}
-              className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[11px] sm:text-xs font-semibold bg-bg-secondary hover:bg-rose-500/10 text-neutral-400 hover:text-rose-400 border border-border-discrete hover:border-rose-500/30 transition-colors flex items-center gap-1 active:scale-[0.98]"
+              onClick={async () => {
+                if (isLoggingOut) return;
+                setIsLoggingOut(true);
+                try {
+                  await onLogout();
+                } finally {
+                  setIsLoggingOut(false);
+                }
+              }}
+              disabled={isLoggingOut}
+              className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[11px] sm:text-xs font-semibold bg-bg-secondary hover:bg-rose-500/10 text-neutral-400 hover:text-rose-400 border border-border-discrete hover:border-rose-500/30 transition-colors flex items-center gap-1 active:scale-[0.98] disabled:opacity-60"
               title="Encerrar sessão"
             >
               <LogOut className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-              <span className="hidden sm:inline">Sair</span>
+              <span className="hidden sm:inline">{isLoggingOut ? 'Saindo...' : 'Sair'}</span>
             </button>
           </div>
         </div>

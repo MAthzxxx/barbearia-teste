@@ -106,7 +106,7 @@ class BillingService {
    * Retorna os agendamentos pertencentes exclusivamente a um barbeiro.
    */
   public getAppointmentsByBarber(barberId: string): Appointment[] {
-    return appointmentService.getAll().filter(apt => apt.barberId === barberId);
+    return appointmentService.getAll(barberId).filter((apt) => apt.barberId === barberId);
   }
 
   /**
@@ -208,7 +208,7 @@ class BillingService {
     const points: ChartDataPoint[] = [];
 
     if (period === 'today') {
-      const today = new Date().toISOString().split('T')[0];
+      const today = this.toLocalDateKey(new Date());
       const todayApts = appointments.filter(a => a.dateKey === today);
 
       // Agrupa por faixas horárias do dia (Manhã: até 12h, Tarde: 12h-17h, Noite: 17h+)
@@ -402,11 +402,11 @@ class BillingService {
 
     // 1. Filtro de Período
     if (period === 'today') {
-      const today = new Date().toISOString().split('T')[0];
+      const today = this.toLocalDateKey(new Date());
       list = list.filter(a => a.dateKey === today);
     } else if (period === 'last7days') {
       const now = new Date();
-      const past7 = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7).toISOString().split('T')[0];
+      const past7 = this.toLocalDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7));
       list = list.filter(a => a.dateKey >= past7);
     } else if (period === 'thisMonth') {
       const m = this.getCurrentMonthRange();

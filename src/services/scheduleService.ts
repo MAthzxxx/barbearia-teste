@@ -1,6 +1,9 @@
-import { TeamMember } from '../data/barbershopData';
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { BusinessScheduleDay, TeamMember } from '../data/barbershopData';
+import { supabase, isSupabaseConfigured } from '../utils/supabase';
 import { appointmentService } from './appointmentService';
 
+export const SCHEDULE_UPDATED_EVENT = 'barberstudio_schedule_updated';
 export const PRESET_SLOT_INTERVALS = [15, 30, 45, 60] as const;
 export const MIN_SLOT_INTERVAL_MINUTES = 5;
 export const MAX_SLOT_INTERVAL_MINUTES = 180;
@@ -27,7 +30,7 @@ export interface ScheduleBlock {
   endDateKey?: string;     // "YYYY-MM-DD" (caso seja range de múltiplos dias / férias)
   startTime?: string;      // "14:00" (se slot ou período)
   endTime?: string;        // "16:00" (se período)
-  reason?: string;         // Motivo opcional (Ex: "Consulta médica", "Férias", "Compromisso pessoal")
+  reason?: string;         // Motivo opcional
   createdAt: string;
 }
 
@@ -36,7 +39,7 @@ export interface ExtraHours {
   dateKey: string;         // "YYYY-MM-DD"
   startTime: string;       // "08:00"
   endTime: string;         // "12:00"
-  reason?: string;         // Motivo opcional (Ex: "Atendimento extra pré-feriado")
+  reason?: string;         // Motivo opcional
   createdAt: string;
 }
 
@@ -49,16 +52,6 @@ export interface BarberScheduleConfig {
   updatedAt: string;
 }
 
-const DEFAULT_WEEKLY_SCHEDULE: WeeklyDaySchedule[] = [
-  { dayOfWeek: 1, dayName: 'Segunda-feira', isOpen: true, openTime: '09:00', closeTime: '19:00', hasBreak: true, breakStart: '12:00', breakEnd: '13:00' },
-  { dayOfWeek: 2, dayName: 'Terça-feira', isOpen: true, openTime: '09:00', closeTime: '19:00', hasBreak: true, breakStart: '12:00', breakEnd: '13:00' },
-  { dayOfWeek: 3, dayName: 'Quarta-feira', isOpen: true, openTime: '09:00', closeTime: '19:00', hasBreak: true, breakStart: '12:00', breakEnd: '13:00' },
-  { dayOfWeek: 4, dayName: 'Quinta-feira', isOpen: true, openTime: '09:00', closeTime: '19:00', hasBreak: true, breakStart: '12:00', breakEnd: '13:00' },
-  { dayOfWeek: 5, dayName: 'Sexta-feira', isOpen: true, openTime: '09:00', closeTime: '19:00', hasBreak: true, breakStart: '12:00', breakEnd: '13:00' },
-  { dayOfWeek: 6, dayName: 'Sábado', isOpen: true, openTime: '09:00', closeTime: '18:00', hasBreak: true, breakStart: '12:00', breakEnd: '13:00' },
-  { dayOfWeek: 0, dayName: 'Domingo', isOpen: false, openTime: '09:00', closeTime: '13:00', hasBreak: false },
-];
-
 export interface ScheduleConflict {
   appointmentId: string;
   clientName: string;
@@ -69,9 +62,110 @@ export interface ScheduleConflict {
   reason: string;
 }
 
+interface BarberScheduleRow {
+  barber_id: string;
+  slot_interval_minutes: number;
+  weekly: unknown;
+  updated_at: string;
+}
+
+interface ScheduleBlockRow {
+  id: string;
+  barber_id: string;
+  type: BlockType;
+  date_key: string;
+  end_date_key: string | null;
+  start_time: string | null;
+  end_time: string | null;
+  reason: string | null;
+  created_at: string;
+}
+
+interface ExtraHoursRow {
+  id: string;
+  barber_id: string;
+  date_key: string;
+  start_time: string;
+  end_time: string;
+  reason: string | null;
+  created_at: string;
+}
+
+const DEFAULT_WEEKLY_SCHEDULE: WeeklyDaySchedule[] = [
+  { dayOfWeek: 1, dayName: 'Segunda-feira', isOpen: true, openTime: '09:00', closeTime: '19:00', hasBreak: true, breakStart: '12:00', breakEnd: '13:00' },
+  { dayOfWeek: 2, dayName: 'Terça-feira', isOpen: true, openTime: '09:00', closeTime: '19:00', hasBreak: true, breakStart: '12:00', breakEnd: '13:00' },
+  { dayOfWeek: 3, dayName: 'Quarta-feira', isOpen: true, openTime: '09:00', closeTime: '19:00', hasBreak: true, breakStart: '12:00', breakEnd: '13:00' },
+  { dayOfWeek: 4, dayName: 'Quinta-feira', isOpen: true, openTime: '09:00', closeTime: '19:00', hasBreak: true, breakStart: '12:00', breakEnd: '13:00' },
+  { dayOfWeek: 5, dayName: 'Sexta-feira', isOpen: true, openTime: '09:00', closeTime: '19:00', hasBreak: true, breakStart: '12:00', breakEnd: '13:00' },
+  { dayOfWeek: 6, dayName: 'Sábado', isOpen: true, openTime: '09:00', closeTime: '18:00', hasBreak: true, breakStart: '12:00', breakEnd: '13:00' },
+  { dayOfWeek: 0, dayName: 'Domingo', isOpen: false, openTime: '09:00', closeTime: '13:00', hasBreak: false },
+];
+
+function cloneDefaultSchedule(barberId: string): BarberScheduleConfig {
+  return {
+    barberId,
+    slotIntervalMinutes: 45,
+    weekly: JSON.parse(JSON.stringify(DEFAULT_WEEKLY_SCHEDULE)),
+    blocks: [],
+    extraHours: [],
+    updatedAt: '',
+  };
+}
+
+function mapBlockRow(row: ScheduleBlockRow): ScheduleBlock {
+  return {
+    id: row.id,
+    type: row.type,
+    dateKey: row.date_key,
+    endDateKey: row.end_date_key || undefined,
+    startTime: row.start_time || undefined,
+    endTime: row.end_time || undefined,
+    reason: row.reason || undefined,
+    createdAt: row.created_at,
+  };
+}
+
+function mapExtraRow(row: ExtraHoursRow): ExtraHours {
+  return {
+    id: row.id,
+    dateKey: row.date_key,
+    startTime: row.start_time,
+    endTime: row.end_time,
+    reason: row.reason || undefined,
+    createdAt: row.created_at,
+  };
+}
+
+function formatHourShort(hhmm: string): string {
+  const [h, m] = String(hhmm || '09:00').split(':');
+  return m && m !== '00' ? `${h}h${m}` : `${h}h`;
+}
+
+function translateScheduleDbError(error: { code?: string; message?: string } | null): string {
+  if (!error) return 'Não foi possível salvar os horários no banco de dados.';
+  const code = String(error.code || '');
+  const msg = String(error.message || '').toLowerCase();
+
+  if (code === '42501' || msg.includes('row-level security') || msg.includes('permission denied')) {
+    return 'Você só tem permissão para alterar seus próprios horários de atendimento.';
+  }
+  if (msg.includes('failed to fetch') || msg.includes('network') || msg.includes('load failed')) {
+    return 'Sem conexão com o banco de dados. Verifique sua internet e tente novamente.';
+  }
+  return 'Erro ao salvar configuração de horários no Supabase. Tente novamente.';
+}
+
 class ScheduleService {
-  private getStorageKey(barberId: string): string {
-    return `barberstudio_schedule_${barberId}_v1`;
+  private cacheByBarber = new Map<string, BarberScheduleConfig>();
+  private inFlightByBarber = new Map<
+    string,
+    Promise<{ config: BarberScheduleConfig; error?: string }>
+  >();
+  private realtimeChannel: RealtimeChannel | null = null;
+
+  private emitUpdated(barberId?: string): void {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent(SCHEDULE_UPDATED_EVENT, { detail: { barberId } }));
   }
 
   /**
@@ -94,40 +188,246 @@ class ScheduleService {
   }
 
   /**
-   * Retorna as configurações do barbeiro ou o padrão inicial.
+   * Retorna a configuração de horários em memória do barbeiro (carregada do Supabase).
    */
   public getSchedule(barberId: string): BarberScheduleConfig {
-    try {
-      const stored = localStorage.getItem(this.getStorageKey(barberId));
-      if (stored) {
-        const parsed = JSON.parse(stored) as BarberScheduleConfig;
-        const parsedInterval = Number(parsed.slotIntervalMinutes);
-        const safeInterval = this.validateSlotInterval(parsedInterval).valid ? parsedInterval : 45;
-        return {
-          ...parsed,
-          barberId,
-          slotIntervalMinutes: safeInterval,
-          weekly: parsed.weekly || DEFAULT_WEEKLY_SCHEDULE,
-          blocks: parsed.blocks || [],
-          extraHours: parsed.extraHours || [],
-        };
-      }
-    } catch (e) {
-      console.error(`Erro ao carregar horários do barbeiro ${barberId}:`, e);
+    const cached = this.cacheByBarber.get(barberId);
+    if (cached) {
+      return {
+        ...cached,
+        weekly: cached.weekly.map((d) => ({ ...d })),
+        blocks: cached.blocks.map((b) => ({ ...b })),
+        extraHours: cached.extraHours.map((e) => ({ ...e })),
+      };
+    }
+    return cloneDefaultSchedule(barberId);
+  }
+
+  /**
+   * Carrega horários, bloqueios e horários extras de um barbeiro diretamente do Supabase.
+   */
+  public async fetchSchedule(
+    barberId: string,
+    forceRefresh: boolean = false
+  ): Promise<{ config: BarberScheduleConfig; error?: string }> {
+    if (!barberId) return { config: cloneDefaultSchedule('') };
+
+    if (!isSupabaseConfigured || !supabase) {
+      return {
+        config: this.getSchedule(barberId),
+        error: 'Conexão com o Supabase não configurada.',
+      };
     }
 
-    return {
-      barberId,
-      slotIntervalMinutes: 45,
-      weekly: JSON.parse(JSON.stringify(DEFAULT_WEEKLY_SCHEDULE)),
-      blocks: [],
-      extraHours: [],
-      updatedAt: new Date().toISOString(),
+    if (!forceRefresh) {
+      const existing = this.inFlightByBarber.get(barberId);
+      if (existing) return existing;
+    }
+
+    const request = (async (): Promise<{ config: BarberScheduleConfig; error?: string }> => {
+      try {
+        const [scheduleRes, blocksRes, extrasRes] = await Promise.all([
+          supabase
+            .from('barber_schedules')
+            .select('barber_id, slot_interval_minutes, weekly, updated_at')
+            .eq('barber_id', barberId)
+            .maybeSingle(),
+          supabase
+            .from('schedule_blocks')
+            .select('id, barber_id, type, date_key, end_date_key, start_time, end_time, reason, created_at')
+            .eq('barber_id', barberId)
+            .order('created_at', { ascending: false }),
+          supabase
+            .from('extra_hours')
+            .select('id, barber_id, date_key, start_time, end_time, reason, created_at')
+            .eq('barber_id', barberId)
+            .order('created_at', { ascending: false }),
+        ]);
+
+        if (scheduleRes.error || blocksRes.error || extrasRes.error) {
+          console.error('[ScheduleService] Erro ao carregar horários:', {
+            scheduleError: scheduleRes.error,
+            blocksError: blocksRes.error,
+            extrasError: extrasRes.error,
+          });
+          return {
+            config: this.getSchedule(barberId),
+            error: 'Não foi possível carregar os horários do banco de dados.',
+          };
+        }
+
+        const base = cloneDefaultSchedule(barberId);
+        const schedRow = scheduleRes.data as BarberScheduleRow | null;
+        if (schedRow) {
+          const parsedInterval = Number(schedRow.slot_interval_minutes);
+          base.slotIntervalMinutes = this.validateSlotInterval(parsedInterval).valid
+            ? parsedInterval
+            : 45;
+          if (Array.isArray(schedRow.weekly) && schedRow.weekly.length > 0) {
+            base.weekly = schedRow.weekly as WeeklyDaySchedule[];
+          }
+          base.updatedAt = schedRow.updated_at || '';
+        }
+
+        base.blocks = Array.isArray(blocksRes.data)
+          ? (blocksRes.data as ScheduleBlockRow[]).map(mapBlockRow)
+          : [];
+        base.extraHours = Array.isArray(extrasRes.data)
+          ? (extrasRes.data as ExtraHoursRow[]).map(mapExtraRow)
+          : [];
+
+        this.cacheByBarber.set(barberId, base);
+        this.emitUpdated(barberId);
+        return { config: this.getSchedule(barberId) };
+      } catch (err) {
+        console.error('[ScheduleService] Falha de conexão ao carregar horários:', err);
+        return {
+          config: this.getSchedule(barberId),
+          error: 'Erro de conexão ao carregar os horários.',
+        };
+      } finally {
+        this.inFlightByBarber.delete(barberId);
+      }
+    })();
+
+    this.inFlightByBarber.set(barberId, request);
+    return request;
+  }
+
+  /**
+   * Carrega em lote os horários, bloqueios e turnos extras de todos os barbeiros ativos.
+   */
+  public async fetchAllPublicSchedules(barberIds: string[]): Promise<void> {
+    if (!isSupabaseConfigured || !supabase || barberIds.length === 0) return;
+
+    try {
+      const [schedulesRes, blocksRes, extrasRes] = await Promise.all([
+        supabase
+          .from('barber_schedules')
+          .select('barber_id, slot_interval_minutes, weekly, updated_at')
+          .in('barber_id', barberIds),
+        supabase
+          .from('schedule_blocks')
+          .select('id, barber_id, type, date_key, end_date_key, start_time, end_time, reason, created_at')
+          .in('barber_id', barberIds)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('extra_hours')
+          .select('id, barber_id, date_key, start_time, end_time, reason, created_at')
+          .in('barber_id', barberIds)
+          .order('created_at', { ascending: false }),
+      ]);
+
+      if (schedulesRes.error || blocksRes.error || extrasRes.error) {
+        console.warn('[ScheduleService] Aviso ao carregar grade pública:', {
+          schedulesError: schedulesRes.error,
+          blocksError: blocksRes.error,
+          extrasError: extrasRes.error,
+        });
+        return;
+      }
+
+      const scheduleMap = new Map<string, BarberScheduleRow>();
+      for (const row of (schedulesRes.data || []) as BarberScheduleRow[]) {
+        scheduleMap.set(row.barber_id, row);
+      }
+
+      const blocksByBarber = new Map<string, ScheduleBlock[]>();
+      for (const row of (blocksRes.data || []) as ScheduleBlockRow[]) {
+        const list = blocksByBarber.get(row.barber_id) || [];
+        list.push(mapBlockRow(row));
+        blocksByBarber.set(row.barber_id, list);
+      }
+
+      const extrasByBarber = new Map<string, ExtraHours[]>();
+      for (const row of (extrasRes.data || []) as ExtraHoursRow[]) {
+        const list = extrasByBarber.get(row.barber_id) || [];
+        list.push(mapExtraRow(row));
+        extrasByBarber.set(row.barber_id, list);
+      }
+
+      for (const bId of barberIds) {
+        const cfg = cloneDefaultSchedule(bId);
+        const sRow = scheduleMap.get(bId);
+        if (sRow) {
+          const parsedInterval = Number(sRow.slot_interval_minutes);
+          cfg.slotIntervalMinutes = this.validateSlotInterval(parsedInterval).valid
+            ? parsedInterval
+            : 45;
+          if (Array.isArray(sRow.weekly) && sRow.weekly.length > 0) {
+            cfg.weekly = sRow.weekly as WeeklyDaySchedule[];
+          }
+          cfg.updatedAt = sRow.updated_at || '';
+        }
+        cfg.blocks = blocksByBarber.get(bId) || [];
+        cfg.extraHours = extrasByBarber.get(bId) || [];
+        this.cacheByBarber.set(bId, cfg);
+      }
+
+      this.emitUpdated();
+    } catch (err) {
+      console.error('[ScheduleService] Falha ao carregar grade pública:', err);
+    }
+  }
+
+  /**
+   * Assina alterações em tempo real em barber_schedules, schedule_blocks e extra_hours.
+   */
+  public subscribeRealtime(): () => void {
+    if (!isSupabaseConfigured || !supabase) return () => {};
+    if (this.realtimeChannel) return () => {};
+
+    const handleChange = (payload: any) => {
+      const bId = payload?.new?.barber_id || payload?.old?.barber_id;
+      if (bId) {
+        void this.fetchSchedule(bId, true);
+      } else {
+        const cachedIds = Array.from(this.cacheByBarber.keys());
+        if (cachedIds.length > 0) {
+          void this.fetchAllPublicSchedules(cachedIds);
+        }
+      }
+    };
+
+    const channel = supabase
+      .channel('schedules-live')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'barber_schedules' }, handleChange)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'schedule_blocks' }, handleChange)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'extra_hours' }, handleChange)
+      .subscribe();
+
+    this.realtimeChannel = channel;
+
+    return () => {
+      if (this.realtimeChannel && supabase) {
+        const ch = this.realtimeChannel;
+        this.realtimeChannel = null;
+        void supabase.removeChannel(ch);
+      }
     };
   }
 
   /**
-   * Valida intervalo entre horários e jornada semanal (abertura < fechamento e almoço estritamente dentro do expediente).
+   * Converte a jornada semanal de um barbeiro (ex.: principal) para o formato de exibição pública.
+   */
+  public toPublicBusinessSchedule(barberId: string): BusinessScheduleDay[] | null {
+    const cached = this.cacheByBarber.get(barberId);
+    if (!cached || !cached.weekly || cached.weekly.length === 0) return null;
+
+    return cached.weekly.map((day) => ({
+      dayOfWeek: day.dayOfWeek,
+      dayLabel: day.dayName,
+      isOpen: day.isOpen,
+      openTime: day.isOpen ? day.openTime : undefined,
+      closeTime: day.isOpen ? day.closeTime : undefined,
+      displayHours: day.isOpen
+        ? `${formatHourShort(day.openTime)} às ${formatHourShort(day.closeTime)}`
+        : 'Fechado',
+    }));
+  }
+
+  /**
+   * Valida intervalo entre horários e jornada semanal.
    */
   public validateScheduleConfig(
     config: BarberScheduleConfig
@@ -202,100 +502,221 @@ class ScheduleService {
   }
 
   /**
-   * Salva as configurações de horário de um barbeiro individual.
+   * Salva o intervalo e a jornada semanal do barbeiro autenticado em public.barber_schedules.
    */
-  public saveSchedule(barberId: string, config: BarberScheduleConfig): void {
+  public async saveSchedule(
+    barberId: string,
+    config: BarberScheduleConfig
+  ): Promise<{ success: boolean; error?: string }> {
+    if (!isSupabaseConfigured || !supabase) {
+      return { success: false, error: 'Conexão com o Supabase não configurada.' };
+    }
+
     try {
-      const dataToSave: BarberScheduleConfig = {
-        ...config,
+      const { data, error } = await supabase
+        .from('barber_schedules')
+        .upsert(
+          {
+            barber_id: barberId,
+            slot_interval_minutes: config.slotIntervalMinutes,
+            weekly: config.weekly,
+          },
+          { onConflict: 'barber_id' }
+        )
+        .select('barber_id, slot_interval_minutes, weekly, updated_at')
+        .single();
+
+      if (error || !data) {
+        console.error(`[ScheduleService] Erro ao salvar horários de ${barberId}:`, error);
+        return { success: false, error: translateScheduleDbError(error) };
+      }
+
+      const current = this.getSchedule(barberId);
+      const updated: BarberScheduleConfig = {
+        ...current,
         barberId,
-        updatedAt: new Date().toISOString(),
+        slotIntervalMinutes: Number(data.slot_interval_minutes),
+        weekly: Array.isArray(data.weekly) ? (data.weekly as WeeklyDaySchedule[]) : config.weekly,
+        updatedAt: data.updated_at || new Date().toISOString(),
       };
-      localStorage.setItem(this.getStorageKey(barberId), JSON.stringify(dataToSave));
-      window.dispatchEvent(new CustomEvent('barberstudio_schedule_updated', { detail: { barberId } }));
-    } catch (e) {
-      console.error(`Erro ao salvar horários do barbeiro ${barberId}:`, e);
+      this.cacheByBarber.set(barberId, updated);
+      this.emitUpdated(barberId);
+      return { success: true };
+    } catch (err: any) {
+      console.error(`[ScheduleService] Falha ao salvar horários de ${barberId}:`, err);
+      return { success: false, error: translateScheduleDbError(err) };
     }
   }
 
   /**
-   * Adiciona um bloqueio/folga ao barbeiro.
+   * Adiciona um bloqueio/folga em public.schedule_blocks.
    */
-  public addBlock(barberId: string, block: Omit<ScheduleBlock, 'id' | 'createdAt'>): ScheduleBlock {
-    const config = this.getSchedule(barberId);
-    const newBlock: ScheduleBlock = {
-      ...block,
-      id: `block_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      createdAt: new Date().toISOString(),
-    };
-    config.blocks.unshift(newBlock);
-    this.saveSchedule(barberId, config);
-    return newBlock;
-  }
-
-  /**
-   * Remove um bloqueio por ID.
-   */
-  public removeBlock(barberId: string, blockId: string): boolean {
-    const config = this.getSchedule(barberId);
-    const initialLen = config.blocks.length;
-    config.blocks = config.blocks.filter(b => b.id !== blockId);
-    if (config.blocks.length !== initialLen) {
-      this.saveSchedule(barberId, config);
-      return true;
+  public async addBlock(
+    barberId: string,
+    block: Omit<ScheduleBlock, 'id' | 'createdAt'>
+  ): Promise<{ success: boolean; block?: ScheduleBlock; error?: string }> {
+    if (!isSupabaseConfigured || !supabase) {
+      return { success: false, error: 'Conexão com o Supabase não configurada.' };
     }
-    return false;
-  }
 
-  /**
-   * Adiciona um horário extra ao barbeiro.
-   */
-  public addExtraHours(barberId: string, extra: Omit<ExtraHours, 'id' | 'createdAt'>): ExtraHours {
-    const config = this.getSchedule(barberId);
-    const newExtra: ExtraHours = {
-      ...extra,
-      id: `extra_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      createdAt: new Date().toISOString(),
-    };
-    config.extraHours.unshift(newExtra);
-    this.saveSchedule(barberId, config);
-    return newExtra;
-  }
+    const id = `block_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
-  /**
-   * Remove um horário extra por ID.
-   */
-  public removeExtraHours(barberId: string, extraId: string): boolean {
-    const config = this.getSchedule(barberId);
-    const initialLen = config.extraHours.length;
-    config.extraHours = config.extraHours.filter(e => e.id !== extraId);
-    if (config.extraHours.length !== initialLen) {
-      this.saveSchedule(barberId, config);
-      return true;
+    try {
+      const { data, error } = await supabase
+        .from('schedule_blocks')
+        .insert({
+          id,
+          barber_id: barberId,
+          type: block.type,
+          date_key: block.dateKey,
+          end_date_key: block.endDateKey || null,
+          start_time: block.startTime || null,
+          end_time: block.endTime || null,
+          reason: block.reason || null,
+        })
+        .select('id, barber_id, type, date_key, end_date_key, start_time, end_time, reason, created_at')
+        .single();
+
+      if (error || !data) {
+        console.error('[ScheduleService] Erro ao adicionar bloqueio:', error);
+        return { success: false, error: translateScheduleDbError(error) };
+      }
+
+      const created = mapBlockRow(data as ScheduleBlockRow);
+      const current = this.getSchedule(barberId);
+      current.blocks = [created, ...current.blocks];
+      this.cacheByBarber.set(barberId, current);
+      this.emitUpdated(barberId);
+      return { success: true, block: created };
+    } catch (err: any) {
+      console.error('[ScheduleService] Falha ao adicionar bloqueio:', err);
+      return { success: false, error: translateScheduleDbError(err) };
     }
-    return false;
   }
 
   /**
-   * Helper: converte "HH:mm" para minutos do dia.
+   * Remove um bloqueio em public.schedule_blocks.
    */
+  public async removeBlock(
+    barberId: string,
+    blockId: string
+  ): Promise<{ success: boolean; error?: string }> {
+    if (!isSupabaseConfigured || !supabase) {
+      return { success: false, error: 'Conexão com o Supabase não configurada.' };
+    }
+
+    try {
+      const { error } = await supabase
+        .from('schedule_blocks')
+        .delete()
+        .eq('barber_id', barberId)
+        .eq('id', blockId);
+
+      if (error) {
+        console.error('[ScheduleService] Erro ao remover bloqueio:', error);
+        return { success: false, error: translateScheduleDbError(error) };
+      }
+
+      const current = this.getSchedule(barberId);
+      current.blocks = current.blocks.filter((b) => b.id !== blockId);
+      this.cacheByBarber.set(barberId, current);
+      this.emitUpdated(barberId);
+      return { success: true };
+    } catch (err: any) {
+      console.error('[ScheduleService] Falha ao remover bloqueio:', err);
+      return { success: false, error: translateScheduleDbError(err) };
+    }
+  }
+
+  /**
+   * Adiciona um horário extra em public.extra_hours.
+   */
+  public async addExtraHours(
+    barberId: string,
+    extra: Omit<ExtraHours, 'id' | 'createdAt'>
+  ): Promise<{ success: boolean; extra?: ExtraHours; error?: string }> {
+    if (!isSupabaseConfigured || !supabase) {
+      return { success: false, error: 'Conexão com o Supabase não configurada.' };
+    }
+
+    const id = `extra_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+    try {
+      const { data, error } = await supabase
+        .from('extra_hours')
+        .insert({
+          id,
+          barber_id: barberId,
+          date_key: extra.dateKey,
+          start_time: extra.startTime,
+          end_time: extra.endTime,
+          reason: extra.reason || null,
+        })
+        .select('id, barber_id, date_key, start_time, end_time, reason, created_at')
+        .single();
+
+      if (error || !data) {
+        console.error('[ScheduleService] Erro ao adicionar horário extra:', error);
+        return { success: false, error: translateScheduleDbError(error) };
+      }
+
+      const created = mapExtraRow(data as ExtraHoursRow);
+      const current = this.getSchedule(barberId);
+      current.extraHours = [created, ...current.extraHours];
+      this.cacheByBarber.set(barberId, current);
+      this.emitUpdated(barberId);
+      return { success: true, extra: created };
+    } catch (err: any) {
+      console.error('[ScheduleService] Falha ao adicionar horário extra:', err);
+      return { success: false, error: translateScheduleDbError(err) };
+    }
+  }
+
+  /**
+   * Remove um horário extra em public.extra_hours.
+   */
+  public async removeExtraHours(
+    barberId: string,
+    extraId: string
+  ): Promise<{ success: boolean; error?: string }> {
+    if (!isSupabaseConfigured || !supabase) {
+      return { success: false, error: 'Conexão com o Supabase não configurada.' };
+    }
+
+    try {
+      const { error } = await supabase
+        .from('extra_hours')
+        .delete()
+        .eq('barber_id', barberId)
+        .eq('id', extraId);
+
+      if (error) {
+        console.error('[ScheduleService] Erro ao remover horário extra:', error);
+        return { success: false, error: translateScheduleDbError(error) };
+      }
+
+      const current = this.getSchedule(barberId);
+      current.extraHours = current.extraHours.filter((e) => e.id !== extraId);
+      this.cacheByBarber.set(barberId, current);
+      this.emitUpdated(barberId);
+      return { success: true };
+    } catch (err: any) {
+      console.error('[ScheduleService] Falha ao remover horário extra:', err);
+      return { success: false, error: translateScheduleDbError(err) };
+    }
+  }
+
   public timeToMinutes(timeStr: string): number {
     const [h, m] = timeStr.split(':').map(Number);
     return (h || 0) * 60 + (m || 0);
   }
 
-  /**
-   * Helper: converte minutos para string "HH:mm".
-   */
   public minutesToTime(minutes: number): string {
     const h = Math.floor(minutes / 60);
     const m = minutes % 60;
     return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
   }
 
-  /**
-   * Verifica se uma data específica ("YYYY-MM-DD") está completamente bloqueada para o barbeiro.
-   */
   public isDateBlocked(barberId: string, dateKey: string): { blocked: boolean; reason?: string } {
     const config = this.getSchedule(barberId);
 
@@ -313,29 +734,19 @@ class ScheduleService {
     return { blocked: false };
   }
 
-  /**
-   * Verifica se o barbeiro trabalha no dia (levando em conta folga regular e horários extras).
-   */
   public isBarberWorkingOnDate(barberId: string, dateKey: string, dayOfWeek: number): boolean {
-    // 1. Bloqueio de dia inteiro ou range tem prioridade máxima
     const dateBlock = this.isDateBlocked(barberId, dateKey);
     if (dateBlock.blocked) return false;
 
     const config = this.getSchedule(barberId);
 
-    // 2. Horário extra para a data? Se houver horário extra nessa data, ele trabalha!
-    const hasExtra = config.extraHours.some(e => e.dateKey === dateKey);
+    const hasExtra = config.extraHours.some((e) => e.dateKey === dateKey);
     if (hasExtra) return true;
 
-    // 3. Verifica escala semanal regular
-    const weeklyDay = config.weekly.find(w => w.dayOfWeek === dayOfWeek);
+    const weeklyDay = config.weekly.find((w) => w.dayOfWeek === dayOfWeek);
     return !!weeklyDay?.isOpen;
   }
 
-  /**
-   * Retorna os blocos e intervalos de trabalho válidos para um barbeiro em uma data.
-   * Pode ser o horário semanal regular ou horário extra, descontando intervalo de almoço.
-   */
   public getWorkingIntervalsForDate(
     barberId: string,
     dateKey: string,
@@ -347,8 +758,7 @@ class ScheduleService {
     const config = this.getSchedule(barberId);
     const intervals: Array<{ startMin: number; endMin: number }> = [];
 
-    // 1. Horários extras para esta data
-    const extras = config.extraHours.filter(e => e.dateKey === dateKey);
+    const extras = config.extraHours.filter((e) => e.dateKey === dateKey);
     for (const ex of extras) {
       intervals.push({
         startMin: this.timeToMinutes(ex.startTime),
@@ -356,8 +766,7 @@ class ScheduleService {
       });
     }
 
-    // 2. Horário semanal regular (se o dia estiver aberto)
-    const weeklyDay = config.weekly.find(w => w.dayOfWeek === dayOfWeek);
+    const weeklyDay = config.weekly.find((w) => w.dayOfWeek === dayOfWeek);
     if (weeklyDay && weeklyDay.isOpen && weeklyDay.openTime && weeklyDay.closeTime) {
       const openMin = this.timeToMinutes(weeklyDay.openTime);
       const closeMin = this.timeToMinutes(weeklyDay.closeTime);
@@ -366,11 +775,9 @@ class ScheduleService {
         const breakStartMin = this.timeToMinutes(weeklyDay.breakStart);
         const breakEndMin = this.timeToMinutes(weeklyDay.breakEnd);
 
-        // Turno 1: openMin até breakStartMin
         if (breakStartMin > openMin) {
           intervals.push({ startMin: openMin, endMin: breakStartMin });
         }
-        // Turno 2: breakEndMin até closeMin
         if (closeMin > breakEndMin) {
           intervals.push({ startMin: breakEndMin, endMin: closeMin });
         }
@@ -382,9 +789,6 @@ class ScheduleService {
     return intervals;
   }
 
-  /**
-   * Verifica se um intervalo de atendimento [startMin, endMin] colide com algum bloqueio do barbeiro.
-   */
   public isIntervalBlockedByBarber(
     barberId: string,
     dateKey: string,
@@ -393,17 +797,14 @@ class ScheduleService {
   ): { blocked: boolean; reason?: string } {
     const config = this.getSchedule(barberId);
 
-    // 1. Bloqueios de dia ou range
     const dateBlock = this.isDateBlocked(barberId, dateKey);
     if (dateBlock.blocked) return dateBlock;
 
-    // 2. Bloqueios parciais (slot ou período)
     for (const b of config.blocks) {
       if (b.dateKey !== dateKey) continue;
 
       if (b.type === 'slot' && b.startTime) {
         const bStart = this.timeToMinutes(b.startTime);
-        // Bloqueio de slot ocupa pelo menos o intervalo de agendamento (ou 30 min)
         const bEnd = bStart + config.slotIntervalMinutes;
         if (Math.max(startMin, bStart) < Math.min(endMin, bEnd)) {
           return { blocked: true, reason: b.reason || `Horário ${b.startTime} bloqueado` };
@@ -414,7 +815,10 @@ class ScheduleService {
         const bStart = this.timeToMinutes(b.startTime);
         const bEnd = this.timeToMinutes(b.endTime);
         if (Math.max(startMin, bStart) < Math.min(endMin, bEnd)) {
-          return { blocked: true, reason: b.reason || `Período ${b.startTime} - ${b.endTime} bloqueado` };
+          return {
+            blocked: true,
+            reason: b.reason || `Período ${b.startTime} - ${b.endTime} bloqueado`,
+          };
         }
       }
     }
@@ -422,10 +826,6 @@ class ScheduleService {
     return { blocked: false };
   }
 
-  /**
-   * Verifica se um intervalo [startMin, endMin] respeita integralmente o expediente,
-   * não invade o intervalo de almoço e não colide com bloqueios do barbeiro.
-   */
   public isIntervalWithinWorkingSchedule(
     barberId: string,
     dateKey: string,
@@ -438,7 +838,10 @@ class ScheduleService {
 
     const blockCheck = this.isIntervalBlockedByBarber(barberId, dateKey, startMin, endMin);
     if (blockCheck.blocked) {
-      return { allowed: false, reason: blockCheck.reason || 'Horário bloqueado pelo profissional.' };
+      return {
+        allowed: false,
+        reason: blockCheck.reason || 'Horário bloqueado pelo profissional.',
+      };
     }
 
     const [y, m, d] = dateKey.split('-').map(Number);
@@ -463,10 +866,6 @@ class ScheduleService {
     return { allowed: true };
   }
 
-  /**
-   * Gera a lista de horários (slots) disponíveis para um barbeiro específico numa data,
-   * respeitando frequência de slots (15, 30, 45, 60 min), expediente, almoço, bloqueios e folgas.
-   */
   public getAvailableSlotsForBarber(
     barberId: string,
     dateKey: string,
@@ -482,16 +881,17 @@ class ScheduleService {
     const candidates = new Set<string>();
 
     for (const interval of intervals) {
-      for (let min = interval.startMin; min + requiredDurationMinutes <= interval.endMin; min += slotFreq) {
+      for (
+        let min = interval.startMin;
+        min + requiredDurationMinutes <= interval.endMin;
+        min += slotFreq
+      ) {
         const slotEndMin = min + requiredDurationMinutes;
-        // Não pode ultrapassar o encerramento do turno
         if (slotEndMin > interval.endMin) continue;
 
-        // Não pode colidir com bloqueios manuais
         const blockCheck = this.isIntervalBlockedByBarber(barberId, dateKey, min, slotEndMin);
         if (blockCheck.blocked) continue;
 
-        // Não pode colidir com agendamentos já existentes desse barbeiro
         if (appointmentService.isBarberBusy(barberId, dateKey, min, slotEndMin)) continue;
 
         candidates.add(this.minutesToTime(min));
@@ -501,9 +901,6 @@ class ScheduleService {
     return Array.from(candidates).sort((a, b) => this.timeToMinutes(a) - this.timeToMinutes(b));
   }
 
-  /**
-   * Verifica se a disponibilidade geral (com ou sem barbeiro específico) possui slots disponíveis.
-   */
   public getCombinedAvailableSlots(
     dateKey: string,
     dayOfWeek: number,
@@ -512,34 +909,40 @@ class ScheduleService {
     allowedBarbers: TeamMember[]
   ): string[] {
     if (selectedBarber) {
-      return this.getAvailableSlotsForBarber(selectedBarber.id, dateKey, dayOfWeek, requiredDurationMinutes);
+      return this.getAvailableSlotsForBarber(
+        selectedBarber.id,
+        dateKey,
+        dayOfWeek,
+        requiredDurationMinutes
+      );
     }
 
-    // Se nenhum barbeiro selecionado (ou qualquer profissional), une slots de todos os barbeiros autorizados
     const allSlots = new Set<string>();
     for (const barber of allowedBarbers) {
-      const barberSlots = this.getAvailableSlotsForBarber(barber.id, dateKey, dayOfWeek, requiredDurationMinutes);
-      barberSlots.forEach(s => allSlots.add(s));
+      const barberSlots = this.getAvailableSlotsForBarber(
+        barber.id,
+        dateKey,
+        dayOfWeek,
+        requiredDurationMinutes
+      );
+      barberSlots.forEach((s) => allSlots.add(s));
     }
 
     return Array.from(allSlots).sort((a, b) => this.timeToMinutes(a) - this.timeToMinutes(b));
   }
 
-  /**
-   * Checa se mudanças de horário propostas entram em conflito com agendamentos já confirmados do barbeiro.
-   * Não cancela nada, apenas retorna a lista de conflitos para alerta visual.
-   */
   public detectConflictsWithAppointments(
     barberId: string,
     newConfig: BarberScheduleConfig
   ): ScheduleConflict[] {
-    const activeAppointments = appointmentService.getActive().filter(apt => apt.barberId === barberId);
+    const activeAppointments = appointmentService
+      .getActive()
+      .filter((apt) => apt.barberId === barberId);
     if (activeAppointments.length === 0) return [];
 
     const conflicts: ScheduleConflict[] = [];
 
     for (const apt of activeAppointments) {
-      // 1. Checa se o dia inteiro está bloqueado na nova config
       for (const b of newConfig.blocks) {
         if (b.type === 'day' && b.dateKey === apt.dateKey) {
           conflicts.push({
@@ -553,7 +956,12 @@ class ScheduleService {
           });
           break;
         }
-        if (b.type === 'range' && b.endDateKey && apt.dateKey >= b.dateKey && apt.dateKey <= b.endDateKey) {
+        if (
+          b.type === 'range' &&
+          b.endDateKey &&
+          apt.dateKey >= b.dateKey &&
+          apt.dateKey <= b.endDateKey
+        ) {
           conflicts.push({
             appointmentId: apt.id,
             clientName: apt.clientName,
@@ -566,7 +974,6 @@ class ScheduleService {
           break;
         }
 
-        // Checa bloqueio de horário/período
         if (b.dateKey === apt.dateKey) {
           if (b.type === 'slot' && b.startTime) {
             const bStart = this.timeToMinutes(b.startTime);
@@ -603,13 +1010,12 @@ class ScheduleService {
         }
       }
 
-      // 2. Checa se o dia semanal foi desativado ou horário de expediente alterado
       const [year, month, day] = apt.dateKey.split('-').map(Number);
       const aptDate = new Date(year, month - 1, day);
       const dayOfWeek = aptDate.getDay();
 
-      const weeklyDay = newConfig.weekly.find(w => w.dayOfWeek === dayOfWeek);
-      const isExtra = newConfig.extraHours.some(e => e.dateKey === apt.dateKey);
+      const weeklyDay = newConfig.weekly.find((w) => w.dayOfWeek === dayOfWeek);
+      const isExtra = newConfig.extraHours.some((e) => e.dateKey === apt.dateKey);
 
       if (!isExtra && weeklyDay) {
         if (!weeklyDay.isOpen) {
@@ -659,7 +1065,6 @@ class ScheduleService {
       }
     }
 
-    // Remove eventuais duplicados para o mesmo appointmentId
     const uniqueConflicts: ScheduleConflict[] = [];
     const seenIds = new Set<string>();
     for (const c of conflicts) {

@@ -68,13 +68,19 @@ export const ClientAreaModal: React.FC<ClientAreaModalProps> = ({
   const loadClientState = () => {
     const saved = clientAreaService.getSavedProfile();
     const wallet = clientAreaService.getBookingTokens();
-    const authorized = appointmentService.getAuthorizedByTokens(wallet);
+    const cachedAuthorized = appointmentService.getAuthorizedByTokens(wallet);
 
     setProfile(saved);
     setTokenWallet(wallet);
-    setAppointments(authorized);
+    setAppointments(cachedAuthorized);
     setEditName(saved?.name || '');
     setEditPhone(saved?.phone ? clientAreaService.formatPhoneMask(saved.phone) : '');
+
+    if (Object.keys(wallet).length > 0) {
+      void appointmentService.fetchAuthorizedByTokens(wallet).then((fresh) => {
+        setAppointments(fresh);
+      });
+    }
   };
 
   useEffect(() => {
@@ -171,7 +177,7 @@ export const ClientAreaModal: React.FC<ClientAreaModalProps> = ({
     setTimeout(() => setEditFeedback(null), 3000);
   };
 
-  const handleUnlockByToken = (e: React.FormEvent) => {
+  const handleUnlockByToken = async (e: React.FormEvent) => {
     e.preventDefault();
     setTokenError(null);
     setTokenSuccess(null);
@@ -182,7 +188,7 @@ export const ClientAreaModal: React.FC<ClientAreaModalProps> = ({
       return;
     }
 
-    const found = appointmentService.findByManagementToken(trimmed);
+    const found = await appointmentService.findByManagementToken(trimmed);
     if (!found || !found.managementToken) {
       setTokenError('Nenhuma reserva encontrada para o token informado.');
       return;
@@ -203,7 +209,7 @@ export const ClientAreaModal: React.FC<ClientAreaModalProps> = ({
 
     try {
       const token = tokenWallet[cancelTarget.id] || clientAreaService.getTokenForAppointment(cancelTarget.id) || '';
-      const result = appointmentService.cancelByClient(cancelTarget.id, token);
+      const result = await appointmentService.cancelByClient(cancelTarget.id, token);
 
       if (!result.success || !result.appointment) {
         setActionBanner({
@@ -809,7 +815,7 @@ export const ClientAreaModal: React.FC<ClientAreaModalProps> = ({
         <div className="px-4 sm:px-5 py-3 border-t border-border-discrete/60 bg-bg-card shrink-0 flex items-center justify-between gap-2 text-[10px] text-[#A3A3A3]">
           <span className="inline-flex items-center gap-1.5 text-neutral-400">
             <ShieldCheck className="w-3.5 h-3.5 text-gold shrink-0" />
-            <span>Acesso protegido por token individual (modo local)</span>
+            <span>Acesso protegido por token individual</span>
           </span>
           <button
             type="button"

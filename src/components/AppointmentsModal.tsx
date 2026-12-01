@@ -51,8 +51,8 @@ export const AppointmentsModal: React.FC<AppointmentsModalProps> = ({
     }
   };
 
-  const handleCancelAppointment = (id: string) => {
-    appointmentService.cancel(id);
+  const handleCancelAppointment = async (id: string) => {
+    await appointmentService.cancel(id);
     setAppointments(appointmentService.getAll());
     setCancelConfirmId(null);
   };

@@ -1,33 +1,42 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { 
-  Scissors, 
-  Plus, 
-  Edit3, 
-  Trash2, 
-  Check, 
-  X, 
-  Clock, 
-  DollarSign, 
-  Star, 
-  Upload, 
+import {
+  Scissors,
+  Plus,
+  Edit3,
+  Trash2,
+  Check,
+  X,
+  Clock,
+  DollarSign,
+  Star,
+  Upload,
   AlertCircle,
   ToggleLeft,
   ToggleRight,
-  Info
+  Info,
+  Loader2,
 } from 'lucide-react';
 import { AdminUser } from '../../services/authService';
-import { servicesService, BarberServiceItem } from '../../services/servicesService';
+import {
+  servicesService,
+  BarberServiceItem,
+  SERVICES_UPDATED_EVENT,
+} from '../../services/servicesService';
+import { DEFAULT_BARBERSHOP_ID } from '../../services/siteConfigService';
 
 interface AdminServicesProps {
   currentUser: AdminUser;
 }
 
 export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => {
-  const barberId = currentUser.barberId || 'carlos-silva';
+  const barberId = currentUser.barberId;
+  const barbershopId = currentUser.barbershopId || DEFAULT_BARBERSHOP_ID;
 
   const [services, setServices] = useState<BarberServiceItem[]>(() =>
     servicesService.getServicesByBarber(barberId)
   );
+  const [isLoadingServices, setIsLoadingServices] = useState<boolean>(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Modal State: Create / Edit
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -40,6 +49,11 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
   const [formDuration, setFormDuration] = useState<number | ''>(30);
   const [formImageUrl, setFormImageUrl] = useState('');
   const [formIsPopular, setFormIsPopular] = useState(false);
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [togglingServiceId, setTogglingServiceId] = useState<string | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Confirmation for Delete Modal
@@ -48,12 +62,40 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
   // Success Feedback
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
 
-  // Refresh services if user changes
+  // Carrega os serviços exclusivos do profissional autenticado diretamente do Supabase
   useEffect(() => {
-    setServices(servicesService.getServicesByBarber(barberId));
-  }, [barberId]);
+    let active = true;
+    setIsLoadingServices(true);
+    setErrorMessage(null);
+
+    const syncFromCache = () => {
+      if (!active) return;
+      setServices(servicesService.getServicesByBarber(barberId));
+    };
+
+    servicesService
+      .fetchServicesByBarber(barberId, true)
+      .then(({ services: fetched, error }) => {
+        if (!active) return;
+        setServices(fetched);
+        if (error) setErrorMessage(error);
+      })
+      .finally(() => {
+        if (active) setIsLoadingServices(false);
+      });
+
+    const unsubscribeRealtime = servicesService.subscribeRealtime(barbershopId);
+    window.addEventListener(SERVICES_UPDATED_EVENT, syncFromCache);
+
+    return () => {
+      active = false;
+      unsubscribeRealtime();
+      window.removeEventListener(SERVICES_UPDATED_EVENT, syncFromCache);
+    };
+  }, [barberId, barbershopId]);
 
   const showNotification = (msg: string) => {
+    setErrorMessage(null);
     setFeedbackMessage(msg);
     setTimeout(() => {
       setFeedbackMessage(null);
@@ -66,8 +108,12 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
     setFormDescription('');
     setFormPrice(40);
     setFormDuration(30);
-    setFormImageUrl('https://images.unsplash.com/photo-1622286342621-4bd786c2447c?auto=format&fit=crop&w=700&q=80');
+    setFormImageUrl(
+      'https://images.unsplash.com/photo-1622286342621-4bd786c2447c?auto=format&fit=crop&w=700&q=80'
+    );
     setFormIsPopular(false);
+    setUploadError(null);
+    setErrorMessage(null);
     setIsModalOpen(true);
   };
 
@@ -79,77 +125,128 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
     setFormDuration(service.durationMinutes);
     setFormImageUrl(service.imageUrl);
     setFormIsPopular(!!service.isPopular);
+    setUploadError(null);
+    setErrorMessage(null);
     setIsModalOpen(true);
   };
 
-  // Image Upload handler (with data URL preview)
-  const handleImageFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Upload real da imagem do serviço para o Supabase Storage (barbershop-media/barbers/<barberId>/services/)
+  const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        if (typeof reader.result === 'string') {
-          setFormImageUrl(reader.result);
-        }
-      };
-      reader.readAsDataURL(file);
+    e.target.value = '';
+    if (!file) return;
+
+    setUploadError(null);
+    setIsUploadingImage(true);
+
+    try {
+      const res = await servicesService.uploadServiceImage(barberId, file);
+      if (!res.valid || !res.url) {
+        setUploadError(res.error || 'Não foi possível enviar a foto do serviço.');
+        return;
+      }
+      setFormImageUrl(res.url);
+    } finally {
+      setIsUploadingImage(false);
     }
   };
 
-  const handleSaveService = (e: React.FormEvent) => {
+  const handleSaveService = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formName.trim()) return;
+    if (!formName.trim() || isSaving || isUploadingImage) return;
 
     const numericPrice = typeof formPrice === 'number' ? formPrice : parseFloat(formPrice) || 0;
-    const numericDuration = typeof formDuration === 'number' ? formDuration : parseInt(formDuration as any, 10) || 30;
+    const numericDuration =
+      typeof formDuration === 'number' ? formDuration : parseInt(formDuration as any, 10) || 30;
 
-    if (editingService) {
-      // Update existing
-      servicesService.updateService(barberId, editingService.id, {
-        name: formName.trim(),
-        description: formDescription.trim(),
-        price: numericPrice,
-        durationMinutes: numericDuration,
-        imageUrl: formImageUrl,
-        isPopular: formIsPopular,
-      });
-      showNotification(`Serviço "${formName}" atualizado com sucesso!`);
-    } else {
-      // Add new
-      servicesService.addService(barberId, {
-        name: formName.trim(),
-        description: formDescription.trim(),
-        price: numericPrice,
-        durationMinutes: numericDuration,
-        imageUrl: formImageUrl,
-        isPopular: formIsPopular,
-      });
-      showNotification(`Novo serviço "${formName}" cadastrado com sucesso!`);
+    setIsSaving(true);
+    setUploadError(null);
+    setErrorMessage(null);
+
+    try {
+      if (editingService) {
+        const res = await servicesService.updateService(currentUser, editingService.id, {
+          name: formName.trim(),
+          description: formDescription.trim(),
+          price: numericPrice,
+          durationMinutes: numericDuration,
+          imageUrl: formImageUrl,
+          isPopular: formIsPopular,
+        });
+
+        if (!res.success) {
+          setUploadError(res.error || 'Não foi possível atualizar o serviço.');
+          return;
+        }
+        showNotification(`Serviço "${formName.trim()}" atualizado com sucesso!`);
+      } else {
+        const res = await servicesService.addService(currentUser, {
+          name: formName.trim(),
+          description: formDescription.trim(),
+          price: numericPrice,
+          durationMinutes: numericDuration,
+          imageUrl: formImageUrl,
+          isPopular: formIsPopular,
+        });
+
+        if (!res.success) {
+          setUploadError(res.error || 'Não foi possível cadastrar o serviço.');
+          return;
+        }
+        showNotification(`Novo serviço "${formName.trim()}" cadastrado com sucesso!`);
+      }
+
+      setServices(servicesService.getServicesByBarber(barberId));
+      setIsModalOpen(false);
+    } finally {
+      setIsSaving(false);
     }
-
-    setServices(servicesService.getServicesByBarber(barberId));
-    setIsModalOpen(false);
   };
 
-  // Toggle Active/Inactive
-  const handleToggleActive = (service: BarberServiceItem) => {
-    servicesService.toggleActive(barberId, service.id);
-    const updated = servicesService.getServicesByBarber(barberId);
-    setServices(updated);
-    showNotification(
-      service.active 
-        ? `Serviço "${service.name}" desativado temporariamente.`
-        : `Serviço "${service.name}" reativado para agendamentos!`
-    );
+  // Toggle Active/Inactive no Supabase
+  const handleToggleActive = async (service: BarberServiceItem) => {
+    if (togglingServiceId) return;
+    setTogglingServiceId(service.id);
+    setErrorMessage(null);
+
+    try {
+      const res = await servicesService.toggleActive(currentUser, service);
+      if (!res.success) {
+        setErrorMessage(res.error || 'Não foi possível alterar o status do serviço.');
+        return;
+      }
+
+      setServices(servicesService.getServicesByBarber(barberId));
+      showNotification(
+        service.active
+          ? `Serviço "${service.name}" desativado temporariamente.`
+          : `Serviço "${service.name}" reativado para agendamentos!`
+      );
+    } finally {
+      setTogglingServiceId(null);
+    }
   };
 
-  // Confirm and Delete Service
-  const handleConfirmDelete = () => {
-    if (!serviceToDelete) return;
-    servicesService.deleteService(barberId, serviceToDelete.id);
-    setServices(servicesService.getServicesByBarber(barberId));
-    showNotification(`Serviço "${serviceToDelete.name}" excluído.`);
-    setServiceToDelete(null);
+  // Confirm and Delete Service no Supabase
+  const handleConfirmDelete = async () => {
+    if (!serviceToDelete || isDeleting) return;
+    setIsDeleting(true);
+    setErrorMessage(null);
+
+    try {
+      const res = await servicesService.deleteService(currentUser, serviceToDelete.id);
+      if (!res.success) {
+        setErrorMessage(res.error || 'Não foi possível excluir o serviço.');
+        setServiceToDelete(null);
+        return;
+      }
+
+      setServices(servicesService.getServicesByBarber(barberId));
+      showNotification(`Serviço "${serviceToDelete.name}" excluído.`);
+      setServiceToDelete(null);
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   return (
@@ -167,8 +264,8 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
               </h2>
             </div>
             <p className="text-xs text-[#A3A3A3] mt-1">
-              Gerencie seus serviços, preços, durações e disponibilidades. 
-              Configurações exclusivas do profissional <strong className="text-gold">{currentUser.name}</strong>.
+              Gerencie seus serviços, preços, durações e disponibilidades. Configurações exclusivas
+              do profissional <strong className="text-gold">{currentUser.name}</strong>.
             </p>
           </div>
 
@@ -186,6 +283,14 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
           <div className="mt-4 p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl flex items-center gap-2 text-xs text-emerald-400 animate-fadeIn">
             <Check className="w-4 h-4 shrink-0" />
             <span>{feedbackMessage}</span>
+          </div>
+        )}
+
+        {/* Error banner */}
+        {errorMessage && (
+          <div className="mt-4 p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center gap-2 text-xs text-rose-300 animate-fadeIn">
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+            <span>{errorMessage}</span>
           </div>
         )}
       </div>
@@ -247,9 +352,7 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
 
                 {/* Preço e Duração */}
                 <div className="flex items-center gap-3 mt-2.5 text-xs">
-                  <span className="font-extrabold text-gold text-sm">
-                    {service.priceDisplay}
-                  </span>
+                  <span className="font-extrabold text-gold text-sm">{service.priceDisplay}</span>
                   <span className="text-neutral-500">•</span>
                   <span className="text-[#A3A3A3] flex items-center gap-1 font-medium">
                     <Clock className="w-3 h-3 text-neutral-400" />
@@ -263,15 +366,18 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
             <div className="flex items-center justify-between pt-2.5 border-t border-border-discrete/70 gap-2">
               <button
                 type="button"
+                disabled={togglingServiceId === service.id}
                 onClick={() => handleToggleActive(service)}
-                className={`text-xs font-semibold flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition-colors ${
+                className={`text-xs font-semibold flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition-colors disabled:opacity-50 ${
                   service.active
                     ? 'text-neutral-400 hover:text-amber-400 hover:bg-amber-500/10'
                     : 'text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10'
                 }`}
                 title={service.active ? 'Desativar temporariamente' : 'Ativar serviço'}
               >
-                {service.active ? (
+                {togglingServiceId === service.id ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-gold" />
+                ) : service.active ? (
                   <>
                     <ToggleRight className="w-4 h-4 text-emerald-400" />
                     <span className="text-[11px]">Desativar</span>
@@ -308,12 +414,10 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
         ))}
       </div>
 
-      {services.length === 0 && (
+      {!isLoadingServices && services.length === 0 && (
         <div className="p-12 text-center bg-bg-card border border-border-discrete rounded-2xl">
           <Scissors className="w-12 h-12 text-neutral-600 mx-auto mb-3 opacity-60" />
-          <h3 className="text-base font-bold text-text-primary">
-            Nenhum serviço cadastrado
-          </h3>
+          <h3 className="text-base font-bold text-text-primary">Nenhum serviço cadastrado</h3>
           <p className="text-xs text-neutral-400 mt-1">
             Clique no botão "+ Novo Serviço" acima para cadastrar seu primeiro serviço.
           </p>
@@ -331,12 +435,20 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
               </h3>
               <button
                 type="button"
+                disabled={isSaving}
                 onClick={() => setIsModalOpen(false)}
                 className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-bg-secondary"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {uploadError && (
+              <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center gap-2 text-xs text-rose-300">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                <span>{uploadError}</span>
+              </div>
+            )}
 
             <form onSubmit={handleSaveService} className="space-y-4 text-xs">
               {/* Nome */}
@@ -392,17 +504,27 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
                     <input
                       type="file"
                       ref={fileInputRef}
-                      accept="image/*"
+                      accept="image/jpeg,image/png,image/webp"
                       onChange={handleImageFileChange}
                       className="hidden"
                     />
                     <button
                       type="button"
+                      disabled={isUploadingImage || isSaving}
                       onClick={() => fileInputRef.current?.click()}
-                      className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-bg-secondary hover:bg-neutral-800 border border-border-discrete hover:border-gold/50 text-neutral-300 flex items-center gap-1.5 transition-all"
+                      className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-bg-secondary hover:bg-neutral-800 border border-border-discrete hover:border-gold/50 text-neutral-300 flex items-center gap-1.5 transition-all disabled:opacity-50"
                     >
-                      <Upload className="w-3.5 h-3.5 text-gold" />
-                      <span>Fazer upload de foto</span>
+                      {isUploadingImage ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 text-gold animate-spin" />
+                          <span>Enviando foto...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Upload className="w-3.5 h-3.5 text-gold" />
+                          <span>Fazer upload de foto</span>
+                        </>
+                      )}
                     </button>
                     <input
                       type="url"
@@ -428,7 +550,9 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
                     min="0"
                     required
                     value={formPrice}
-                    onChange={(e) => setFormPrice(e.target.value === '' ? '' : parseFloat(e.target.value))}
+                    onChange={(e) =>
+                      setFormPrice(e.target.value === '' ? '' : parseFloat(e.target.value))
+                    }
                     className="w-full bg-bg-secondary border border-border-discrete rounded-xl p-2.5 text-text-primary font-bold focus:outline-none focus:border-gold"
                   />
                 </div>
@@ -445,7 +569,9 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
                     max="300"
                     required
                     value={formDuration}
-                    onChange={(e) => setFormDuration(e.target.value === '' ? '' : parseInt(e.target.value, 10))}
+                    onChange={(e) =>
+                      setFormDuration(e.target.value === '' ? '' : parseInt(e.target.value, 10))
+                    }
                     className="w-full bg-bg-secondary border border-border-discrete rounded-xl p-2.5 text-text-primary font-bold focus:outline-none focus:border-gold"
                   />
                 </div>
@@ -460,7 +586,10 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
                   onChange={(e) => setFormIsPopular(e.target.checked)}
                   className="w-4 h-4 rounded text-gold focus:ring-0 bg-neutral-900 border-neutral-700 cursor-pointer"
                 />
-                <label htmlFor="formIsPopular" className="text-xs text-text-primary font-semibold flex items-center gap-1 cursor-pointer">
+                <label
+                  htmlFor="formIsPopular"
+                  className="text-xs text-text-primary font-semibold flex items-center gap-1 cursor-pointer"
+                >
                   <Star className="w-3.5 h-3.5 text-gold fill-gold" />
                   <span>Destacar este serviço (Selo "Destaque" na vitrine pública)</span>
                 </label>
@@ -470,7 +599,9 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
               <div className="text-[11px] text-neutral-400 flex items-start gap-1.5 p-2.5 rounded-xl bg-bg-secondary/30 border border-border-discrete/40">
                 <Info className="w-3.5 h-3.5 text-gold shrink-0 mt-0.5" />
                 <span>
-                  As alterações refletem imediatamente na área pública do cliente e novos agendamentos calcularão a duração e o valor automaticamente.
+                  As alterações refletem imediatamente na área pública do cliente e novos
+                  agendamentos calcularão a duração e o valor automaticamente. Agendamentos
+                  anteriores mantêm o valor e a duração originais.
                 </span>
               </div>
 
@@ -478,6 +609,7 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-border-discrete">
                 <button
                   type="button"
+                  disabled={isSaving}
                   onClick={() => setIsModalOpen(false)}
                   className="px-4 py-2 rounded-xl text-neutral-400 hover:text-white bg-bg-secondary hover:bg-neutral-800 transition-colors"
                 >
@@ -485,9 +617,11 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-gold text-black font-bold hover:bg-gold-light active:scale-95 transition-all shadow-gold-sm"
+                  disabled={isSaving || isUploadingImage}
+                  className="px-5 py-2 rounded-xl bg-gold text-black font-bold hover:bg-gold-light active:scale-95 transition-all shadow-gold-sm disabled:opacity-50 flex items-center gap-1.5"
                 >
-                  Salvar Serviço
+                  {isSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{isSaving ? 'Salvando...' : 'Salvar Serviço'}</span>
                 </button>
               </div>
             </form>
@@ -504,18 +638,14 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
                 <AlertCircle className="w-6 h-6" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-text-primary">
-                  Excluir Serviço?
-                </h3>
-                <p className="text-xs text-neutral-400 mt-0.5">
-                  Esta ação não pode ser desfeita.
-                </p>
+                <h3 className="text-sm font-bold text-text-primary">Excluir Serviço?</h3>
+                <p className="text-xs text-neutral-400 mt-0.5">Esta ação não pode ser desfeita.</p>
               </div>
             </div>
 
             <p className="text-xs text-neutral-300 leading-relaxed bg-bg-secondary p-3 rounded-xl border border-border-discrete">
               Tem certeza que deseja remover permanentemente o serviço{' '}
-              <strong className="text-white font-bold">"{serviceToDelete.name}"</strong>? 
+              <strong className="text-white font-bold">"{serviceToDelete.name}"</strong>?
               <br />
               <span className="text-[11px] text-neutral-400 mt-1 block">
                 Agendamentos já realizados anteriormente não serão afetados.
@@ -525,6 +655,7 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
+                disabled={isDeleting}
                 onClick={() => setServiceToDelete(null)}
                 className="px-3.5 py-2 rounded-xl text-xs text-neutral-400 hover:text-white bg-bg-secondary hover:bg-neutral-800"
               >
@@ -532,10 +663,12 @@ export const AdminServices: React.FC<AdminServicesProps> = ({ currentUser }) => 
               </button>
               <button
                 type="button"
+                disabled={isDeleting}
                 onClick={handleConfirmDelete}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white transition-all shadow-sm"
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white transition-all shadow-sm disabled:opacity-50 flex items-center gap-1.5"
               >
-                Confirmar Exclusão
+                {isDeleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isDeleting ? 'Excluindo...' : 'Confirmar Exclusão'}</span>
               </button>
             </div>
           </div>

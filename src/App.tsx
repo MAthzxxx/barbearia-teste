@@ -14,23 +14,39 @@ import { BookingModal } from './components/BookingModal';
 import { LocationModal, HoursModal } from './components/InfoModals';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 import { AdminLogin } from './components/admin/AdminLogin';
-import { authService } from './services/authService';
+import { AdminUser, authService } from './services/authService';
 import { servicesService } from './services/servicesService';
 import { clientAreaService } from './services/clientAreaService';
 import { siteConfigService, DEFAULT_BARBERSHOP_ID } from './services/siteConfigService';
+import { barbersService, BARBERS_UPDATED_EVENT } from './services/barbersService';
+import { scheduleService, SCHEDULE_UPDATED_EVENT } from './services/scheduleService';
+import { pixPaymentService } from './services/pixPaymentService';
+import { cancellationPolicyService } from './services/cancellationPolicyService';
+
+const isAdminPath = (): boolean => {
+  const path = window.location.pathname.toLowerCase();
+  const hash = window.location.hash.toLowerCase();
+  return (
+    path === '/admin' ||
+    path.startsWith('/admin/') ||
+    hash === '#/admin' ||
+    hash.startsWith('#/admin/') ||
+    window.location.search.includes('admin=true')
+  );
+};
+
+const isAdminLoginPath = (): boolean => {
+  const path = window.location.pathname.toLowerCase();
+  const hash = window.location.hash.toLowerCase();
+  return path === '/admin/login' || hash === '#/admin/login';
+};
 
 export const App: React.FC = () => {
-  const [isAdmin, setIsAdmin] = useState(() => {
-    return (
-      window.location.pathname === '/admin' ||
-      window.location.hash === '#/admin' ||
-      window.location.search.includes('admin=true')
-    );
-  });
-
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() =>
-    authService.isAuthenticated()
+  const [isAdmin, setIsAdmin] = useState<boolean>(() => isAdminPath());
+  const [currentAdminUser, setCurrentAdminUser] = useState<AdminUser | null>(() =>
+    authService.getUser()
   );
+  const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
 
   // Configuração centralizada e personalizável da barbearia
   const [siteConfig, setSiteConfig] = useState<BarbershopConfig>(() =>
@@ -50,36 +66,40 @@ export const App: React.FC = () => {
   const [isLocationOpen, setIsLocationOpen] = useState(false);
   const [isHoursOpen, setIsHoursOpen] = useState(false);
 
-  // Dynamic public active services list
+  // Dynamic public active services list (loaded from Supabase public.barber_services)
   const [publicServices, setPublicServices] = useState<ServiceItem[]>(() =>
-    servicesService.getPublicActiveServices()
+    servicesService.getPublicActiveServices(DEFAULT_BARBERSHOP_ID)
   );
 
   // Multi-selection of services
   const [selectedServices, setSelectedServices] = useState<ServiceItem[]>(() => {
-    const list = servicesService.getPublicActiveServices();
+    const list = servicesService.getPublicActiveServices(DEFAULT_BARBERSHOP_ID);
     return list.length > 0 ? [list[0]] : [];
   });
   const [selectedBarber, setSelectedBarber] = useState<TeamMember | null>(null);
 
-  // Update public services when services are updated in admin
+  // Load and sync public active services from Supabase (+ Realtime)
   useEffect(() => {
     const refreshServices = () => {
-      const updatedList = servicesService.getPublicActiveServices();
+      const updatedList = servicesService.getPublicActiveServices(DEFAULT_BARBERSHOP_ID);
       setPublicServices(updatedList);
       // Filter out any selected service that might have been disabled or deleted
-      setSelectedServices((prev) =>
-        prev
+      setSelectedServices((prev) => {
+        const synced = prev
           .filter((selected) => updatedList.some((s) => s.id === selected.id))
-          .map((selected) => updatedList.find((s) => s.id === selected.id) || selected)
-      );
+          .map((selected) => updatedList.find((s) => s.id === selected.id) || selected);
+        return synced;
+      });
     };
 
+    refreshServices();
+    void servicesService.fetchPublicServices(DEFAULT_BARBERSHOP_ID);
+    const unsubscribeRealtime = servicesService.subscribeRealtime(DEFAULT_BARBERSHOP_ID);
+
     window.addEventListener('barberstudio_services_updated', refreshServices);
-    window.addEventListener('storage', refreshServices);
     return () => {
+      unsubscribeRealtime();
       window.removeEventListener('barberstudio_services_updated', refreshServices);
-      window.removeEventListener('storage', refreshServices);
     };
   }, []);
 
@@ -98,20 +118,39 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Sincroniza configurações personalizadas do site em tempo real e atualiza título da aba
+  // Sincroniza dados da barbearia, profissionais e horários diretamente do Supabase (+ Realtime)
   useEffect(() => {
     const refreshSiteConfig = () => {
       const merged = siteConfigService.getMergedBarbershopConfig(DEFAULT_BARBERSHOP_ID);
       setSiteConfig(merged);
       document.title = `${merged.name} | Agendamento Online`;
+      setSelectedBarber((prev) =>
+        prev ? merged.team.find((b) => b.id === prev.id) || null : null
+      );
     };
 
     refreshSiteConfig();
+    void siteConfigService.fetchSettings(DEFAULT_BARBERSHOP_ID);
+    void barbersService.fetchPublicBarbers(DEFAULT_BARBERSHOP_ID).then(({ barbers }) => {
+      if (barbers.length > 0) {
+        const ids = barbers.map((b) => b.id);
+        void scheduleService.fetchAllPublicSchedules(ids);
+        void pixPaymentService.fetchPublicEnabledSettings(ids);
+        void cancellationPolicyService.fetchPublicPolicies(ids);
+      }
+    });
+    const unsubscribeRealtime = siteConfigService.subscribeRealtime(DEFAULT_BARBERSHOP_ID);
+    const unsubscribeSchedules = scheduleService.subscribeRealtime();
+
     window.addEventListener('barberstudio_site_config_updated', refreshSiteConfig);
-    window.addEventListener('storage', refreshSiteConfig);
+    window.addEventListener(BARBERS_UPDATED_EVENT, refreshSiteConfig);
+    window.addEventListener(SCHEDULE_UPDATED_EVENT, refreshSiteConfig);
     return () => {
+      unsubscribeRealtime();
+      unsubscribeSchedules();
       window.removeEventListener('barberstudio_site_config_updated', refreshSiteConfig);
-      window.removeEventListener('storage', refreshSiteConfig);
+      window.removeEventListener(BARBERS_UPDATED_EVENT, refreshSiteConfig);
+      window.removeEventListener(SCHEDULE_UPDATED_EVENT, refreshSiteConfig);
     };
   }, []);
 
@@ -126,14 +165,54 @@ export const App: React.FC = () => {
     return () => clearInterval(interval);
   }, [siteConfig]);
 
-  // Listen to browser URL changes for /admin
+  // Inicializa e acompanha a sessão real do Supabase Auth em tempo real
+  useEffect(() => {
+    let active = true;
+
+    const unsubscribe = authService.subscribe((user) => {
+      if (!active) return;
+      setCurrentAdminUser(user);
+    });
+
+    authService
+      .initialize()
+      .then((user) => {
+        if (!active) return;
+        setCurrentAdminUser(user);
+      })
+      .catch((err) => {
+        console.error('Erro ao inicializar autenticação:', err);
+        if (!active) return;
+        setCurrentAdminUser(null);
+      })
+      .finally(() => {
+        if (!active) return;
+        setIsAuthChecking(false);
+      });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Protege todas as rotas administrativas e redireciona usuários não autenticados para /admin/login
+  useEffect(() => {
+    if (!isAdmin || isAuthChecking) return;
+
+    if (!currentAdminUser) {
+      if (!isAdminLoginPath()) {
+        window.history.replaceState(null, '', '/admin/login');
+      }
+    } else if (isAdminLoginPath()) {
+      window.history.replaceState(null, '', '/admin');
+    }
+  }, [isAdmin, isAuthChecking, currentAdminUser]);
+
+  // Listen to browser URL changes for /admin and /admin/*
   useEffect(() => {
     const checkRoute = () => {
-      setIsAdmin(
-        window.location.pathname === '/admin' ||
-        window.location.hash === '#/admin' ||
-        window.location.search.includes('admin=true')
-      );
+      setIsAdmin(isAdminPath());
     };
 
     window.addEventListener('popstate', checkRoute);
@@ -145,7 +224,8 @@ export const App: React.FC = () => {
   }, []);
 
   const navigateToAdmin = () => {
-    window.history.pushState(null, '', '/admin');
+    const targetPath = currentAdminUser ? '/admin' : '/admin/login';
+    window.history.pushState(null, '', targetPath);
     setIsAdmin(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -189,10 +269,24 @@ export const App: React.FC = () => {
   const totalPrice = selectedServices.reduce((sum, s) => sum + s.price, 0);
 
   if (isAdmin) {
-    if (!isAuthenticated) {
+    if (isAuthChecking) {
+      return (
+        <div className="min-h-screen bg-bg-main text-text-primary flex items-center justify-center p-6">
+          <div className="flex flex-col items-center gap-3 text-center">
+            <div className="w-8 h-8 rounded-full border-2 border-gold/30 border-t-gold animate-spin" />
+            <p className="text-xs text-[#A3A3A3]">Verificando sessão...</p>
+          </div>
+        </div>
+      );
+    }
+
+    if (!currentAdminUser) {
       return (
         <AdminLogin
-          onLoginSuccess={() => setIsAuthenticated(true)}
+          onLoginSuccess={(user) => {
+            setCurrentAdminUser(user);
+            window.history.replaceState(null, '', '/admin');
+          }}
           onExit={navigateToClient}
         />
       );
@@ -200,10 +294,12 @@ export const App: React.FC = () => {
 
     return (
       <AdminDashboard
+        currentUser={currentAdminUser}
         onExit={navigateToClient}
-        onLogout={() => {
-          authService.logout();
-          setIsAuthenticated(false);
+        onLogout={async () => {
+          await authService.logout();
+          setCurrentAdminUser(null);
+          window.history.replaceState(null, '', '/admin/login');
         }}
       />
     );

@@ -1,5 +1,15 @@
-import { barbershopData, BarbershopConfig, BarbershopGalleryItem } from '../data/barbershopData';
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { barbershopData, BarbershopConfig, BarbershopGalleryItem, TeamMember } from '../data/barbershopData';
 import { AdminUser, authService } from './authService';
+import { supabase, isSupabaseConfigured } from '../utils/supabase';
+import {
+  storageService,
+  MAX_IMAGE_FILE_SIZE_BYTES,
+  ALLOWED_IMAGE_MIME_TYPES,
+  BarbershopImagePreset,
+} from './storageService';
+import { barbersService } from './barbersService';
+import { scheduleService } from './scheduleService';
 import defaultLogoImg from '../assets/profile-logo.jpg';
 
 export interface BarbershopSiteSettings {
@@ -18,149 +28,47 @@ export interface BarbershopSiteSettings {
   updatedAt: string;
 }
 
-export type ImageUploadPreset = 'logo' | 'banner' | 'gallery';
+export type ImageUploadPreset = BarbershopImagePreset;
 
 export interface ImageValidationResult {
   valid: boolean;
+  url?: string;
   dataUrl?: string;
   error?: string;
 }
 
-/**
- * Interface preparada para futura migração de persistência (ex.: Supabase / PostgreSQL)
- */
-export interface SiteConfigRepository {
-  load(barbershopId: string): BarbershopSiteSettings | null;
-  save(barbershopId: string, settings: BarbershopSiteSettings): { ok: boolean; error?: string };
+interface BarbershopRow {
+  id: string;
+  name: string;
+  slogan: string;
+  home_title: string;
+  home_description: string;
+  logo_url: string;
+  logo_text: string;
+  banner_image_url: string;
+  gallery_images: unknown;
+  full_address: string;
+  neighborhood_and_city: string;
+  whatsapp_phone: string;
+  whatsapp_message: string;
+  instagram: string;
+  instagram_url: string;
+  facebook: string;
+  facebook_url: string;
+  google_maps_url: string;
+  maps_query: string;
+  timezone: string;
+  updated_at: string;
 }
 
-/**
- * Interface preparada para futura migração de armazenamento de imagens (ex.: S3 / Supabase Storage / R2)
- */
-export interface ImageStorageAdapter {
-  processAndStore(file: File, preset: ImageUploadPreset): Promise<ImageValidationResult>;
-}
-
-const STORAGE_KEY_PREFIX = 'barberstudio_site_config_v1_';
 export const DEFAULT_BARBERSHOP_ID = 'barber-studio';
-export const MAX_IMAGE_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 export const MAX_GALLERY_PHOTOS = 8;
-export const ALLOWED_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
-
-const IMAGE_PRESET_BOUNDS: Record<ImageUploadPreset, { maxWidth: number; maxHeight: number; quality: number }> = {
-  logo: { maxWidth: 512, maxHeight: 512, quality: 0.9 },
-  banner: { maxWidth: 1600, maxHeight: 900, quality: 0.86 },
-  gallery: { maxWidth: 1200, maxHeight: 900, quality: 0.85 },
-};
-
-const localSiteConfigRepository: SiteConfigRepository = {
-  load(barbershopId: string): BarbershopSiteSettings | null {
-    try {
-      const raw = localStorage.getItem(`${STORAGE_KEY_PREFIX}${barbershopId}`);
-      if (!raw) return null;
-      return JSON.parse(raw) as BarbershopSiteSettings;
-    } catch (err) {
-      console.error('[SiteConfig] Erro ao ler configurações do localStorage:', err);
-      return null;
-    }
-  },
-  save(barbershopId: string, settings: BarbershopSiteSettings): { ok: boolean; error?: string } {
-    try {
-      localStorage.setItem(`${STORAGE_KEY_PREFIX}${barbershopId}`, JSON.stringify(settings));
-      return { ok: true };
-    } catch (err: any) {
-      console.error('[SiteConfig] Erro ao salvar configurações no localStorage:', err);
-      if (err?.name === 'QuotaExceededError') {
-        return {
-          ok: false,
-          error:
-            'Limite de armazenamento local do navegador atingido. Remova alguma imagem antiga ou envie arquivos menores.',
-        };
-      }
-      return { ok: false, error: 'Não foi possível salvar as configurações neste dispositivo.' };
-    }
-  },
-};
-
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Falha ao ler o arquivo de imagem.'));
-    reader.readAsDataURL(file);
-  });
-}
-
-function loadImageElement(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Arquivo de imagem corrompido ou formato não suportado.'));
-    img.src = src;
-  });
-}
-
-const localImageStorageAdapter: ImageStorageAdapter = {
-  async processAndStore(file: File, preset: ImageUploadPreset): Promise<ImageValidationResult> {
-    if (!ALLOWED_IMAGE_MIME_TYPES.includes(file.type)) {
-      return {
-        valid: false,
-        error: 'Formato inválido. Envie imagens em JPG, PNG ou WebP.',
-      };
-    }
-
-    if (file.size > MAX_IMAGE_FILE_SIZE_BYTES) {
-      return {
-        valid: false,
-        error: 'Arquivo muito grande. O tamanho máximo permitido é 5 MB por imagem.',
-      };
-    }
-
-    try {
-      const rawDataUrl = await readFileAsDataUrl(file);
-      const img = await loadImageElement(rawDataUrl);
-      const { maxWidth, maxHeight, quality } = IMAGE_PRESET_BOUNDS[preset];
-
-      let targetWidth = img.naturalWidth || img.width;
-      let targetHeight = img.naturalHeight || img.height;
-
-      const scale = Math.min(1, maxWidth / targetWidth, maxHeight / targetHeight);
-      targetWidth = Math.max(1, Math.round(targetWidth * scale));
-      targetHeight = Math.max(1, Math.round(targetHeight * scale));
-
-      const canvas = document.createElement('canvas');
-      canvas.width = targetWidth;
-      canvas.height = targetHeight;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        return { valid: true, dataUrl: rawDataUrl };
-      }
-
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
-
-      // Preserva transparência em PNG para logo; otimiza demais em WebP/JPEG de alta qualidade
-      const outputMime =
-        preset === 'logo' && file.type === 'image/png' ? 'image/png' : 'image/webp';
-      let optimized = canvas.toDataURL(outputMime, quality);
-      if (!optimized.startsWith(`data:${outputMime}`)) {
-        optimized = canvas.toDataURL('image/jpeg', quality);
-      }
-
-      return { valid: true, dataUrl: optimized };
-    } catch (err: any) {
-      return {
-        valid: false,
-        error: err?.message || 'Não foi possível processar a imagem enviada.',
-      };
-    }
-  },
-};
+export { MAX_IMAGE_FILE_SIZE_BYTES, ALLOWED_IMAGE_MIME_TYPES };
 
 function formatPhoneBR(raw: string): string {
   const digits = String(raw || '').replace(/\D/g, '');
-  const local = digits.length > 11 && digits.startsWith('55') ? digits.slice(2, 13) : digits.slice(0, 11);
+  const local =
+    digits.length > 11 && digits.startsWith('55') ? digits.slice(2, 13) : digits.slice(0, 11);
   if (!local) return '';
   if (local.length <= 2) return `(${local}`;
   if (local.length <= 6) return `(${local.slice(0, 2)}) ${local.slice(2)}`;
@@ -197,7 +105,11 @@ function parseInstagram(input: string): { username: string; url: string } {
     }
   }
 
-  const cleanHandle = trimmed.replace(/^@/, '').replace(/^instagram\.com\//i, '').replace(/^www\.instagram\.com\//i, '').split('/')[0];
+  const cleanHandle = trimmed
+    .replace(/^@/, '')
+    .replace(/^instagram\.com\//i, '')
+    .replace(/^www\.instagram\.com\//i, '')
+    .split('/')[0];
   if (!cleanHandle) return { username: '', url: '' };
   return {
     username: `@${cleanHandle}`,
@@ -222,7 +134,10 @@ function parseFacebook(input: string): { label: string; url: string } {
     }
   }
 
-  const cleanSlug = trimmed.replace(/^\/+/, '').replace(/^facebook\.com\//i, '').replace(/^www\.facebook\.com\//i, '');
+  const cleanSlug = trimmed
+    .replace(/^\/+/, '')
+    .replace(/^facebook\.com\//i, '')
+    .replace(/^www\.facebook\.com\//i, '');
   if (!cleanSlug) return { label: '', url: '' };
   return {
     label: `/${cleanSlug.split('/')[0]}`,
@@ -247,7 +162,28 @@ function computeInitials(name: string): string {
   return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
 }
 
-function getDefaultSettings(barbershopId: string = DEFAULT_BARBERSHOP_ID): BarbershopSiteSettings {
+function normalizeGalleryImages(raw: unknown): BarbershopGalleryItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (item): item is BarbershopGalleryItem =>
+        Boolean(item) && typeof item === 'object' && typeof (item as any).url === 'string'
+    )
+    .slice(0, MAX_GALLERY_PHOTOS)
+    .map((item, idx) => ({
+      id: typeof item.id === 'string' && item.id ? item.id : `gal_${idx}`,
+      url: item.url,
+      caption: typeof item.caption === 'string' ? item.caption : undefined,
+      createdAt:
+        typeof item.createdAt === 'string' && item.createdAt
+          ? item.createdAt
+          : new Date().toISOString(),
+    }));
+}
+
+function getInitialPlaceholderSettings(
+  barbershopId: string = DEFAULT_BARBERSHOP_ID
+): BarbershopSiteSettings {
   return {
     barbershopId,
     name: barbershopData.name,
@@ -265,32 +201,201 @@ function getDefaultSettings(barbershopId: string = DEFAULT_BARBERSHOP_ID): Barbe
   };
 }
 
+function mapBarbershopRow(row: BarbershopRow): BarbershopSiteSettings {
+  const addressParts = [row.full_address, row.neighborhood_and_city]
+    .map((p) => String(p || '').trim())
+    .filter(Boolean);
+
+  return {
+    barbershopId: row.id,
+    name: row.name || barbershopData.name,
+    logoUrl: row.logo_url || '',
+    bannerImageUrl: row.banner_image_url || barbershopData.bannerImage,
+    galleryImages: normalizeGalleryImages(row.gallery_images),
+    homeTitle: row.home_title || row.slogan || '',
+    homeDescription: row.home_description || '',
+    fullAddress: addressParts.join(', '),
+    whatsappPhone: formatPhoneBR(row.whatsapp_phone || ''),
+    instagram: row.instagram || '',
+    facebook: row.facebook || '',
+    googleMapsUrl: row.google_maps_url || '',
+    updatedAt: row.updated_at || '',
+  };
+}
+
+function translateSaveError(error: { code?: string; message?: string } | null): string {
+  if (!error) {
+    return 'Não foi possível salvar as alterações da barbearia. Tente novamente.';
+  }
+
+  const code = String(error.code || '');
+  const msg = String(error.message || '').toLowerCase();
+
+  if (code === '42501' || msg.includes('row-level security') || msg.includes('permission denied')) {
+    return 'Apenas o responsável autorizado pela barbearia pode alterar as informações gerais do site.';
+  }
+
+  if (msg.includes('failed to fetch') || msg.includes('network') || msg.includes('load failed')) {
+    return 'Sem conexão com o banco de dados. Verifique sua internet e tente salvar novamente.';
+  }
+
+  return 'Erro ao salvar as alterações no banco de dados. Tente novamente em instantes.';
+}
+
 class SiteConfigService {
-  private repository: SiteConfigRepository = localSiteConfigRepository;
-  private imageAdapter: ImageStorageAdapter = localImageStorageAdapter;
+  private cacheByShop = new Map<string, BarbershopSiteSettings>();
+  private inFlightByShop = new Map<
+    string,
+    Promise<{ settings: BarbershopSiteSettings; error?: string }>
+  >();
+  private realtimeChannels = new Map<string, RealtimeChannel>();
 
+  private emitUpdated(barbershopId: string): void {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(
+      new CustomEvent('barberstudio_site_config_updated', {
+        detail: { barbershopId },
+      })
+    );
+  }
+
+  /**
+   * Retorna a última versão em memória carregada do Supabase (ou placeholder visual inicial
+   * apenas durante o carregamento inicial). Não lê localStorage como fonte definitiva.
+   */
   public getSettings(barbershopId: string = DEFAULT_BARBERSHOP_ID): BarbershopSiteSettings {
-    const defaults = getDefaultSettings(barbershopId);
-    const saved = this.repository.load(barbershopId);
-    if (!saved) return defaults;
+    return this.cacheByShop.get(barbershopId) || getInitialPlaceholderSettings(barbershopId);
+  }
 
-    return {
-      ...defaults,
-      ...saved,
-      barbershopId,
-      galleryImages: Array.isArray(saved.galleryImages) ? saved.galleryImages : [],
+  /**
+   * Carrega os dados definitivos da barbearia diretamente da tabela public.barbershops no Supabase.
+   */
+  public async fetchSettings(
+    barbershopId: string = DEFAULT_BARBERSHOP_ID,
+    forceRefresh: boolean = false
+  ): Promise<{ settings: BarbershopSiteSettings; error?: string }> {
+    if (!isSupabaseConfigured || !supabase) {
+      return {
+        settings: this.getSettings(barbershopId),
+        error: 'Conexão com o Supabase não configurada.',
+      };
+    }
+
+    if (!forceRefresh) {
+      const pending = this.inFlightByShop.get(barbershopId);
+      if (pending) return pending;
+    }
+
+    const request = (async (): Promise<{ settings: BarbershopSiteSettings; error?: string }> => {
+      try {
+        const { data, error } = await supabase
+          .from('barbershops')
+          .select(
+            'id, name, slogan, home_title, home_description, logo_url, logo_text, banner_image_url, gallery_images, full_address, neighborhood_and_city, whatsapp_phone, whatsapp_message, instagram, instagram_url, facebook, facebook_url, google_maps_url, maps_query, timezone, updated_at'
+          )
+          .eq('id', barbershopId)
+          .maybeSingle();
+
+        if (error) {
+          console.error('[SiteConfig] Erro ao carregar barbearia do Supabase:', error);
+          return {
+            settings: this.getSettings(barbershopId),
+            error: 'Não foi possível carregar as configurações da barbearia. Tente novamente.',
+          };
+        }
+
+        if (!data) {
+          return {
+            settings: this.getSettings(barbershopId),
+            error: 'Cadastro da barbearia não encontrado no banco de dados.',
+          };
+        }
+
+        const mapped = mapBarbershopRow(data as BarbershopRow);
+        this.cacheByShop.set(barbershopId, mapped);
+        this.emitUpdated(barbershopId);
+        return { settings: mapped };
+      } catch (err) {
+        console.error('[SiteConfig] Falha de conexão ao buscar barbearia:', err);
+        return {
+          settings: this.getSettings(barbershopId),
+          error: 'Erro de conexão com o Supabase. Verifique sua internet.',
+        };
+      } finally {
+        this.inFlightByShop.delete(barbershopId);
+      }
+    })();
+
+    this.inFlightByShop.set(barbershopId, request);
+    return request;
+  }
+
+  /**
+   * Inscreve-se em alterações em tempo real (Supabase Realtime) da tabela public.barbershops
+   * para refletir mudanças imediatamente em todos os dispositivos conectados.
+   */
+  public subscribeRealtime(barbershopId: string = DEFAULT_BARBERSHOP_ID): () => void {
+    if (!isSupabaseConfigured || !supabase) {
+      return () => {};
+    }
+
+    const existing = this.realtimeChannels.get(barbershopId);
+    if (existing) {
+      return () => {};
+    }
+
+    const channel = supabase
+      .channel(`barbershops-live-${barbershopId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'barbershops',
+          filter: `id=eq.${barbershopId}`,
+        },
+        (payload) => {
+          if (payload.new && typeof payload.new === 'object') {
+            const mapped = mapBarbershopRow(payload.new as BarbershopRow);
+            this.cacheByShop.set(barbershopId, mapped);
+            this.emitUpdated(barbershopId);
+          }
+        }
+      )
+      .subscribe();
+
+    this.realtimeChannels.set(barbershopId, channel);
+
+    return () => {
+      const activeChannel = this.realtimeChannels.get(barbershopId);
+      if (activeChannel && supabase) {
+        this.realtimeChannels.delete(barbershopId);
+        void supabase.removeChannel(activeChannel);
+      }
     };
   }
 
-  public saveSettings(
+  /**
+   * Salva as configurações da barbearia diretamente em public.barbershops no Supabase.
+   * Protegido no frontend e no banco (RLS barbershops_owner_update: somente is_owner = true).
+   */
+  public async saveSettings(
     barbershopId: string,
     settings: Omit<BarbershopSiteSettings, 'barbershopId' | 'updatedAt'>,
     currentUser: AdminUser
-  ): { success: boolean; settings?: BarbershopSiteSettings; error?: string } {
+  ): Promise<{ success: boolean; settings?: BarbershopSiteSettings; error?: string }> {
     if (!authService.isBarbershopOwner(currentUser)) {
       return {
         success: false,
-        error: 'Apenas o responsável autorizado pela barbearia pode alterar as informações gerais do site.',
+        error:
+          'Apenas o responsável autorizado pela barbearia pode alterar as informações gerais do site.',
+      };
+    }
+
+    if (!isSupabaseConfigured || !supabase) {
+      return {
+        success: false,
+        error: 'Conexão com o Supabase não configurada.',
       };
     }
 
@@ -299,40 +404,116 @@ class SiteConfigService {
       return { success: false, error: 'Informe o nome da barbearia.' };
     }
 
-    const payload: BarbershopSiteSettings = {
-      barbershopId: barbershopId || DEFAULT_BARBERSHOP_ID,
+    const targetId = barbershopId || DEFAULT_BARBERSHOP_ID;
+    const previous = this.cacheByShop.get(targetId);
+
+    const cleanLogoUrl = (settings.logoUrl || '').trim();
+    const cleanBannerUrl = (settings.bannerImageUrl || '').trim();
+    const cleanGallery = Array.isArray(settings.galleryImages)
+      ? settings.galleryImages.slice(0, MAX_GALLERY_PHOTOS)
+      : [];
+    const cleanHomeTitle = settings.homeTitle.trim();
+    const cleanHomeDescription = settings.homeDescription.trim();
+    const cleanAddress = settings.fullAddress.trim();
+    const whatsappInternational = toInternationalWhatsApp(settings.whatsappPhone);
+    const instagram = parseInstagram(settings.instagram);
+    const facebook = parseFacebook(settings.facebook);
+    const cleanMapsUrl = normalizeHttpUrl(settings.googleMapsUrl);
+
+    // Atualiza exclusivamente as colunas autorizadas pelo GRANT de security_patch.sql
+    const updatePayload = {
       name: cleanName,
-      logoUrl: settings.logoUrl || '',
-      bannerImageUrl: settings.bannerImageUrl || '',
-      galleryImages: Array.isArray(settings.galleryImages)
-        ? settings.galleryImages.slice(0, MAX_GALLERY_PHOTOS)
-        : [],
-      homeTitle: settings.homeTitle.trim(),
-      homeDescription: settings.homeDescription.trim(),
-      fullAddress: settings.fullAddress.trim(),
-      whatsappPhone: formatPhoneBR(settings.whatsappPhone),
-      instagram: settings.instagram.trim(),
-      facebook: settings.facebook.trim(),
-      googleMapsUrl: settings.googleMapsUrl.trim(),
-      updatedAt: new Date().toISOString(),
+      slogan: cleanHomeTitle,
+      home_title: cleanHomeTitle,
+      home_description: cleanHomeDescription,
+      logo_url: cleanLogoUrl,
+      logo_text: computeInitials(cleanName),
+      banner_image_url: cleanBannerUrl,
+      gallery_images: cleanGallery,
+      full_address: cleanAddress,
+      neighborhood_and_city: '',
+      whatsapp_phone: whatsappInternational,
+      whatsapp_message: `Olá! Gostaria de informações sobre horários disponíveis na ${cleanName}.`,
+      instagram: instagram.username || settings.instagram.trim(),
+      instagram_url: instagram.url,
+      facebook: facebook.label || settings.facebook.trim(),
+      facebook_url: facebook.url,
+      google_maps_url: cleanMapsUrl,
+      maps_query: cleanAddress,
     };
 
-    const result = this.repository.save(payload.barbershopId, payload);
-    if (!result.ok) {
-      return { success: false, error: result.error };
+    try {
+      const { data, error } = await supabase
+        .from('barbershops')
+        .update(updatePayload)
+        .eq('id', targetId)
+        .select(
+          'id, name, slogan, home_title, home_description, logo_url, logo_text, banner_image_url, gallery_images, full_address, neighborhood_and_city, whatsapp_phone, whatsapp_message, instagram, instagram_url, facebook, facebook_url, google_maps_url, maps_query, timezone, updated_at'
+        )
+        .single();
+
+      if (error || !data) {
+        console.error('[SiteConfig] Erro ao salvar em public.barbershops:', error);
+        return {
+          success: false,
+          error: translateSaveError(error),
+        };
+      }
+
+      const saved = mapBarbershopRow(data as BarbershopRow);
+      this.cacheByShop.set(targetId, saved);
+      this.emitUpdated(targetId);
+
+      // Remove do Storage imagens antigas substituídas ou excluídas (somente URLs gerenciadas)
+      if (previous) {
+        const urlsToCleanup: string[] = [];
+        if (previous.logoUrl && previous.logoUrl !== saved.logoUrl) {
+          urlsToCleanup.push(previous.logoUrl);
+        }
+        if (previous.bannerImageUrl && previous.bannerImageUrl !== saved.bannerImageUrl) {
+          urlsToCleanup.push(previous.bannerImageUrl);
+        }
+        const nextGalleryUrls = new Set(saved.galleryImages.map((g) => g.url));
+        for (const oldItem of previous.galleryImages) {
+          if (oldItem.url && !nextGalleryUrls.has(oldItem.url)) {
+            urlsToCleanup.push(oldItem.url);
+          }
+        }
+        urlsToCleanup.forEach((url) => {
+          void storageService.removeManagedImageByUrl(url);
+        });
+      }
+
+      return { success: true, settings: saved };
+    } catch (err: any) {
+      console.error('[SiteConfig] Falha de conexão ao salvar barbearia:', err);
+      return {
+        success: false,
+        error: translateSaveError(err),
+      };
     }
-
-    window.dispatchEvent(
-      new CustomEvent('barberstudio_site_config_updated', {
-        detail: { barbershopId: payload.barbershopId },
-      })
-    );
-
-    return { success: true, settings: payload };
   }
 
-  public async uploadImage(file: File, preset: ImageUploadPreset): Promise<ImageValidationResult> {
-    return this.imageAdapter.processAndStore(file, preset);
+  /**
+   * Envia logo, banner ou foto de galeria diretamente para o Supabase Storage (barbershop-media).
+   */
+  public async uploadImage(
+    file: File,
+    preset: ImageUploadPreset,
+    barbershopId: string = DEFAULT_BARBERSHOP_ID
+  ): Promise<ImageValidationResult> {
+    const res = await storageService.uploadBarbershopImage(barbershopId, file, preset);
+    if (!res.valid || !res.url) {
+      return {
+        valid: false,
+        error: res.error || 'Não foi possível enviar a imagem.',
+      };
+    }
+    return {
+      valid: true,
+      url: res.url,
+      dataUrl: res.url,
+    };
   }
 
   public formatPhoneInput(raw: string): string {
@@ -340,15 +521,25 @@ class SiteConfigService {
   }
 
   /**
-   * Retorna a configuração centralizada completa da barbearia para consumo do site público e modais
+   * Retorna a configuração centralizada da barbearia para o site público e modais,
+   * combinando os dados reais de public.barbershops com os profissionais reais de public.barbers.
    */
-  public getMergedBarbershopConfig(barbershopId: string = DEFAULT_BARBERSHOP_ID): BarbershopConfig {
+  public getMergedBarbershopConfig(
+    barbershopId: string = DEFAULT_BARBERSHOP_ID,
+    teamOverride?: TeamMember[]
+  ): BarbershopConfig {
     const s = this.getSettings(barbershopId);
     const instagram = parseInstagram(s.instagram);
     const facebook = parseFacebook(s.facebook);
     const whatsappDigits = toInternationalWhatsApp(s.whatsappPhone);
     const formattedPhone = formatPhoneBR(s.whatsappPhone);
     const cleanMapsUrl = normalizeHttpUrl(s.googleMapsUrl);
+    const activeTeam =
+      teamOverride !== undefined ? teamOverride : barbersService.getCachedBarbers(barbershopId);
+    const primaryBarberId = activeTeam[0]?.id;
+    const syncedSchedule =
+      (primaryBarberId && scheduleService.toPublicBusinessSchedule(primaryBarberId)) ||
+      barbershopData.schedule;
 
     return {
       ...barbershopData,
@@ -360,14 +551,21 @@ class SiteConfigService {
       logoUrl: s.logoUrl || '',
       logoText: computeInitials(s.name || barbershopData.name),
       galleryImages: s.galleryImages || [],
+      schedule: syncedSchedule,
+      team: activeTeam,
       contact: {
         ...barbershopData.contact,
         address: s.fullAddress || barbershopData.contact.address,
         neighborhoodAndCity: s.fullAddress ? '' : barbershopData.contact.neighborhoodAndCity,
-        phone: whatsappDigits.startsWith('55') && whatsappDigits.length > 11 ? whatsappDigits.slice(2) : whatsappDigits,
+        phone:
+          whatsappDigits.startsWith('55') && whatsappDigits.length > 11
+            ? whatsappDigits.slice(2)
+            : whatsappDigits,
         phoneFormatted: formattedPhone,
         whatsappNumber: whatsappDigits,
-        whatsappMessage: `Olá! Gostaria de informações sobre horários disponíveis na ${s.name || barbershopData.name}.`,
+        whatsappMessage: `Olá! Gostaria de informações sobre horários disponíveis na ${
+          s.name || barbershopData.name
+        }.`,
         instagramUsername: instagram.username,
         instagramUrl: instagram.url,
         facebookLabel: facebook.label,

@@ -70,6 +70,7 @@ export const AdminHours: React.FC<AdminHoursProps> = ({ currentUser }) => {
   >([]);
   const [conflicts, setConflicts] = useState<ScheduleConflict[]>([]);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [isSavingSchedule, setIsSavingSchedule] = useState(false);
 
   // Modais de Configurações Adicionais (Bloqueios e Horários Extras)
   const [activeSheet, setActiveSheet] = useState<null | 'blocks' | 'extras'>(null);
@@ -92,13 +93,18 @@ export const AdminHours: React.FC<AdminHoursProps> = ({ currentUser }) => {
   const [extraReason, setExtraReason] = useState('');
   const [extraFormError, setExtraFormError] = useState<string | null>(null);
 
-  // Recarrega se trocar de barbeiro
+  // Carrega horários, bloqueios e turnos extras diretamente do Supabase
   useEffect(() => {
-    const loaded = scheduleService.getSchedule(barberId);
-    setConfig(loaded);
-    const loadedIsCustom = !isPresetInterval(loaded.slotIntervalMinutes);
-    setIsCustomInterval(loadedIsCustom);
-    setCustomIntervalInput(loadedIsCustom ? String(loaded.slotIntervalMinutes) : '20');
+    let active = true;
+
+    const applyLoaded = (loaded: BarberScheduleConfig) => {
+      setConfig(loaded);
+      const loadedIsCustom = !isPresetInterval(loaded.slotIntervalMinutes);
+      setIsCustomInterval(loadedIsCustom);
+      setCustomIntervalInput(loadedIsCustom ? String(loaded.slotIntervalMinutes) : '20');
+    };
+
+    applyLoaded(scheduleService.getSchedule(barberId));
     setExpandedDayOfWeek(null);
     setCopySourceDayOfWeek(null);
     setCopyTargets([]);
@@ -106,6 +112,18 @@ export const AdminHours: React.FC<AdminHoursProps> = ({ currentUser }) => {
     setConflicts([]);
     setSaveSuccess(false);
     setActiveSheet(null);
+
+    scheduleService.fetchSchedule(barberId, true).then(({ config: remote, error }) => {
+      if (!active) return;
+      applyLoaded(remote);
+      if (error) {
+        setValidationErrors([{ dayOfWeek: -1, dayName: 'Conexão', message: error }]);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
   }, [barberId]);
 
   const errorsByDay = useMemo(() => {
@@ -300,8 +318,10 @@ export const AdminHours: React.FC<AdminHoursProps> = ({ currentUser }) => {
     setTimeout(() => setCopyFeedback(null), 3000);
   };
 
-  // Botão único de salvar alterações (com validação completa dos horários e intervalo personalizado)
-  const handleSave = () => {
+  // Botão único de salvar alterações no Supabase (com validação completa dos horários e intervalo personalizado)
+  const handleSave = async () => {
+    if (isSavingSchedule) return;
+
     const parsedCustom = customIntervalInput.trim()
       ? Number(customIntervalInput.trim())
       : Number.NaN;
@@ -330,14 +350,30 @@ export const AdminHours: React.FC<AdminHoursProps> = ({ currentUser }) => {
     );
     setConflicts(detectedConflicts);
 
-    scheduleService.saveSchedule(barberId, effectiveConfig);
-    setConfig(effectiveConfig);
-    setSaveSuccess(true);
-    setTimeout(() => setSaveSuccess(false), 3500);
+    setIsSavingSchedule(true);
+    try {
+      const res = await scheduleService.saveSchedule(barberId, effectiveConfig);
+      if (!res.success) {
+        setValidationErrors([
+          {
+            dayOfWeek: -1,
+            dayName: 'Salvamento',
+            message: res.error || 'Não foi possível salvar os horários.',
+          },
+        ]);
+        return;
+      }
+
+      setConfig(scheduleService.getSchedule(barberId));
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 3500);
+    } finally {
+      setIsSavingSchedule(false);
+    }
   };
 
-  // Adicionar Bloqueio
-  const handleAddBlock = (e: React.FormEvent) => {
+  // Adicionar Bloqueio no Supabase
+  const handleAddBlock = async (e: React.FormEvent) => {
     e.preventDefault();
     setBlockFormError(null);
     if (!blockDate) return;
@@ -363,7 +399,12 @@ export const AdminHours: React.FC<AdminHoursProps> = ({ currentUser }) => {
       reason: blockReason.trim() || undefined,
     };
 
-    scheduleService.addBlock(barberId, blockData);
+    const res = await scheduleService.addBlock(barberId, blockData);
+    if (!res.success) {
+      setBlockFormError(res.error || 'Não foi possível salvar o bloqueio.');
+      return;
+    }
+
     const updated = scheduleService.getSchedule(barberId);
     setConfig((prev) => ({ ...prev, blocks: updated.blocks }));
 
@@ -378,14 +419,18 @@ export const AdminHours: React.FC<AdminHoursProps> = ({ currentUser }) => {
     setBlockEndDate('');
   };
 
-  const handleRemoveBlock = (id: string) => {
-    scheduleService.removeBlock(barberId, id);
+  const handleRemoveBlock = async (id: string) => {
+    const res = await scheduleService.removeBlock(barberId, id);
+    if (!res.success) {
+      setBlockFormError(res.error || 'Não foi possível remover o bloqueio.');
+      return;
+    }
     const updated = scheduleService.getSchedule(barberId);
     setConfig((prev) => ({ ...prev, blocks: updated.blocks }));
   };
 
-  // Adicionar Horário Extra
-  const handleAddExtra = (e: React.FormEvent) => {
+  // Adicionar Horário Extra no Supabase
+  const handleAddExtra = async (e: React.FormEvent) => {
     e.preventDefault();
     setExtraFormError(null);
     if (!extraDate || !extraStartTime || !extraEndTime) return;
@@ -402,7 +447,12 @@ export const AdminHours: React.FC<AdminHoursProps> = ({ currentUser }) => {
       reason: extraReason.trim() || undefined,
     };
 
-    scheduleService.addExtraHours(barberId, extraData);
+    const res = await scheduleService.addExtraHours(barberId, extraData);
+    if (!res.success) {
+      setExtraFormError(res.error || 'Não foi possível salvar o horário extra.');
+      return;
+    }
+
     const updated = scheduleService.getSchedule(barberId);
     setConfig((prev) => ({ ...prev, extraHours: updated.extraHours }));
 
@@ -410,8 +460,12 @@ export const AdminHours: React.FC<AdminHoursProps> = ({ currentUser }) => {
     setExtraReason('');
   };
 
-  const handleRemoveExtra = (id: string) => {
-    scheduleService.removeExtraHours(barberId, id);
+  const handleRemoveExtra = async (id: string) => {
+    const res = await scheduleService.removeExtraHours(barberId, id);
+    if (!res.success) {
+      setExtraFormError(res.error || 'Não foi possível remover o horário extra.');
+      return;
+    }
     const updated = scheduleService.getSchedule(barberId);
     setConfig((prev) => ({ ...prev, extraHours: updated.extraHours }));
   };

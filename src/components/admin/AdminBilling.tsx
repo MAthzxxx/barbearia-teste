@@ -7,6 +7,7 @@ import {
   Calendar,
 } from 'lucide-react';
 import { AdminUser } from '../../services/authService';
+import { appointmentService } from '../../services/appointmentService';
 import { billingService, FinancialIndicators } from '../../services/billingService';
 
 interface AdminBillingProps {
@@ -33,14 +34,18 @@ export const AdminBilling: React.FC<AdminBillingProps> = ({ currentUser }) => {
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
+    void appointmentService.fetchBarberAppointments(barberId);
+    const unsubscribeRealtime = appointmentService.subscribeBarberRealtime(barberId);
+
     const handleUpdate = () => setTick((t) => t + 1);
     window.addEventListener('barberstudio_appointments_updated', handleUpdate);
     window.addEventListener('storage', handleUpdate);
     return () => {
+      unsubscribeRealtime();
       window.removeEventListener('barberstudio_appointments_updated', handleUpdate);
       window.removeEventListener('storage', handleUpdate);
     };
-  }, []);
+  }, [barberId]);
 
   const indicators: FinancialIndicators = useMemo(() => {
     return billingService.getIndicators(barberId);

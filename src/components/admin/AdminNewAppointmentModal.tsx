@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   X, 
   Calendar as CalendarIcon, 
@@ -9,9 +9,16 @@ import {
   Check, 
   Plus 
 } from 'lucide-react';
-import { barbershopData } from '../../data/barbershopData';
+import { TeamMember } from '../../data/barbershopData';
 import { appointmentService } from '../../services/appointmentService';
 import { whatsappService } from '../../services/whatsappService';
+import { barbersService, BARBERS_UPDATED_EVENT } from '../../services/barbersService';
+import {
+  servicesService,
+  BarberServiceItem,
+  SERVICES_UPDATED_EVENT,
+} from '../../services/servicesService';
+import { DEFAULT_BARBERSHOP_ID, siteConfigService } from '../../services/siteConfigService';
 
 interface AdminNewAppointmentModalProps {
   isOpen: boolean;
@@ -30,14 +37,24 @@ export const AdminNewAppointmentModal: React.FC<AdminNewAppointmentModalProps> =
   initialDateKey,
   initialTime,
 }) => {
-  const allowedBarbers = useMemo(() => {
-    return barbershopData.team.filter(
-      b => b.id === 'carlos-silva' || b.id === 'rafael-mendes'
-    );
+  const [allowedBarbers, setAllowedBarbers] = useState<TeamMember[]>(() =>
+    barbersService.getCachedBarbers(DEFAULT_BARBERSHOP_ID)
+  );
+
+  useEffect(() => {
+    const syncBarbers = () => {
+      setAllowedBarbers(barbersService.getCachedBarbers(DEFAULT_BARBERSHOP_ID));
+    };
+    syncBarbers();
+    void barbersService.fetchPublicBarbers(DEFAULT_BARBERSHOP_ID);
+    window.addEventListener(BARBERS_UPDATED_EVENT, syncBarbers);
+    return () => {
+      window.removeEventListener(BARBERS_UPDATED_EVENT, syncBarbers);
+    };
   }, []);
 
   const selectedBarber = useMemo(() => {
-    return allowedBarbers.find(b => b.id === currentBarberId) || allowedBarbers[0];
+    return allowedBarbers.find(b => b.id === currentBarberId) || allowedBarbers[0] || null;
   }, [allowedBarbers, currentBarberId]);
 
   const [clientName, setClientName] = useState('');
@@ -51,17 +68,43 @@ export const AdminNewAppointmentModal: React.FC<AdminNewAppointmentModalProps> =
     return `${y}-${m}-${day}`;
   }, []);
 
+  const [barberServices, setBarberServices] = useState<BarberServiceItem[]>(() =>
+    servicesService.getServicesByBarber(currentBarberId).filter((s) => s.active)
+  );
+
+  useEffect(() => {
+    const syncServices = () => {
+      const activeList = servicesService
+        .getServicesByBarber(currentBarberId)
+        .filter((s) => s.active);
+      setBarberServices(activeList);
+      setSelectedServiceIds((prev) => {
+        const valid = prev.filter((id) => activeList.some((s) => s.id === id));
+        if (valid.length > 0) return valid;
+        return activeList.length > 0 ? [activeList[0].id] : [];
+      });
+    };
+
+    syncServices();
+    void servicesService.fetchServicesByBarber(currentBarberId);
+    window.addEventListener(SERVICES_UPDATED_EVENT, syncServices);
+    return () => {
+      window.removeEventListener(SERVICES_UPDATED_EVENT, syncServices);
+    };
+  }, [currentBarberId]);
+
   const [dateKey, setDateKey] = useState<string>(initialDateKey || todayStr);
   const [selectedTime, setSelectedTime] = useState<string>(initialTime || '10:00');
-  const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([
-    barbershopData.services[0].id,
-  ]);
+  const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>(() => {
+    const initial = servicesService.getServicesByBarber(currentBarberId).filter((s) => s.active);
+    return initial.length > 0 ? [initial[0].id] : [];
+  });
+  const [isSaving, setIsSaving] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
-  const selectedServices = barbershopData.services.filter(s =>
-    selectedServiceIds.includes(s.id)
-  );
+  const selectedServices = barberServices.filter((s) => selectedServiceIds.includes(s.id));
 
   const totalDuration = selectedServices.reduce((sum, s) => sum + (s.durationMinutes || 30), 0);
   const totalPrice = selectedServices.reduce((sum, s) => sum + s.price, 0);
@@ -97,36 +140,46 @@ export const AdminNewAppointmentModal: React.FC<AdminNewAppointmentModalProps> =
     '13:30', '14:15', '15:00', '15:45', '16:30', '17:15', '18:00', '18:45'
   ];
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!clientName.trim() || selectedServices.length === 0 || !selectedTime) return;
+    if (isSaving || !clientName.trim() || selectedServices.length === 0 || !selectedTime || !selectedBarber) return;
 
-    const [year, month, day] = dateKey.split('-').map(Number);
-    const dateObj = new Date(year, month - 1, day);
-    const weekdayAbbr = ['Dom.', 'Seg.', 'Ter.', 'Qua.', 'Qui.', 'Sex.', 'Sáb.'][dateObj.getDay()];
-    const dateDisplay = `${weekdayAbbr} ${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}`;
+    setSubmitError(null);
+    setIsSaving(true);
 
-    // Automatically bound to connected barber
-    const newAppt = appointmentService.create(
-      {
-        clientName: clientName.trim(),
-        clientPhone: clientPhone || '(14) 99999-9999',
-        services: selectedServices,
-        barber: selectedBarber,
-        dateKey,
-        dateDisplay,
-        time: selectedTime,
-      },
-      barbershopData
-    );
+    try {
+      const [year, month, day] = dateKey.split('-').map(Number);
+      const dateObj = new Date(year, month - 1, day);
+      const weekdayAbbr = ['Dom.', 'Seg.', 'Ter.', 'Qua.', 'Qui.', 'Sex.', 'Sáb.'][dateObj.getDay()];
+      const dateDisplay = `${weekdayAbbr} ${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}`;
+      const mergedConfig = siteConfigService.getMergedBarbershopConfig(DEFAULT_BARBERSHOP_ID);
 
-    // Dispara confirmação automática caso o telefone seja informado
-    if (clientPhone && clientPhone.replace(/\D/g, '').length >= 10) {
-      whatsappService.sendAppointmentConfirmation(newAppt, barbershopData.name);
+      // Grava diretamente no Supabase vinculado ao barbeiro autenticado (com proteção anti-sobreposição)
+      const newAppt = await appointmentService.createByBarber(
+        {
+          clientName: clientName.trim(),
+          clientPhone: clientPhone || '(14) 99999-9999',
+          services: selectedServices,
+          barber: selectedBarber,
+          dateKey,
+          dateDisplay,
+          time: selectedTime,
+        },
+        mergedConfig
+      );
+
+      // Dispara confirmação automática caso o telefone seja informado
+      if (clientPhone && clientPhone.replace(/\D/g, '').length >= 10) {
+        whatsappService.sendAppointmentConfirmation(newAppt, mergedConfig.name);
+      }
+
+      onCreated();
+      onClose();
+    } catch (err: any) {
+      setSubmitError(err?.message || 'Não foi possível salvar o agendamento. Tente outro horário.');
+    } finally {
+      setIsSaving(false);
     }
-
-    onCreated();
-    onClose();
   };
 
   return (
@@ -143,7 +196,7 @@ export const AdminNewAppointmentModal: React.FC<AdminNewAppointmentModalProps> =
           <div className="flex items-center justify-between">
             <div>
               <span className="text-[10px] uppercase tracking-wider font-semibold text-gold block">
-                Agenda de {selectedBarber.name}
+                Agenda de {selectedBarber?.name || 'Profissional'}
               </span>
               <h3 className="text-sm sm:text-base font-bold text-text-primary font-display">
                 Novo Agendamento Manual
@@ -167,17 +220,19 @@ export const AdminNewAppointmentModal: React.FC<AdminNewAppointmentModalProps> =
             </label>
             <div className="p-2.5 rounded-xl border border-gold/60 bg-gold/10 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <img
-                  src={selectedBarber.imageUrl}
-                  alt={selectedBarber.name}
-                  className="w-10 h-10 rounded-lg object-cover shrink-0 border border-gold/40"
-                />
+                {selectedBarber?.imageUrl && (
+                  <img
+                    src={selectedBarber.imageUrl}
+                    alt={selectedBarber.name}
+                    className="w-10 h-10 rounded-lg object-cover shrink-0 border border-gold/40"
+                  />
+                )}
                 <div>
                   <p className="text-xs font-bold text-text-primary">
-                    {selectedBarber.name}
+                    {selectedBarber?.name || 'Profissional'}
                   </p>
                   <span className="text-[10.5px] text-gold block">
-                    {selectedBarber.role}
+                    {selectedBarber?.role || 'Barbeiro'}
                   </span>
                 </div>
               </div>
@@ -266,50 +321,64 @@ export const AdminNewAppointmentModal: React.FC<AdminNewAppointmentModalProps> =
             </div>
 
             <div className="grid grid-cols-1 gap-1.5 max-h-44 overflow-y-auto no-scrollbar pr-1">
-              {barbershopData.services.map((service) => {
-                const isChecked = selectedServiceIds.includes(service.id);
-                return (
-                  <div
-                    key={service.id}
-                    onClick={() => handleToggleService(service.id)}
-                    className={`p-2 rounded-xl border flex items-center justify-between cursor-pointer transition-all ${
-                      isChecked
-                        ? 'bg-gold/10 border-gold/70 text-text-primary'
-                        : 'bg-bg-secondary/40 border-border-discrete text-[#A3A3A3] hover:border-gold/30'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2">
-                      <div className={`w-4 h-4 rounded flex items-center justify-center border text-[10px] ${
-                        isChecked ? 'bg-gold text-black border-gold' : 'border-neutral-600'
-                      }`}>
-                        {isChecked && <Check className="w-3 h-3 stroke-[3]" />}
+              {barberServices.length === 0 ? (
+                <div className="p-3 rounded-xl border border-border-discrete bg-bg-secondary/40 text-xs text-neutral-400 text-center">
+                  Cadastre ao menos um serviço ativo em Ajustes → Serviços.
+                </div>
+              ) : (
+                barberServices.map((service) => {
+                  const isChecked = selectedServiceIds.includes(service.id);
+                  return (
+                    <div
+                      key={service.id}
+                      onClick={() => handleToggleService(service.id)}
+                      className={`p-2 rounded-xl border flex items-center justify-between cursor-pointer transition-all ${
+                        isChecked
+                          ? 'bg-gold/10 border-gold/70 text-text-primary'
+                          : 'bg-bg-secondary/40 border-border-discrete text-[#A3A3A3] hover:border-gold/30'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <div className={`w-4 h-4 rounded flex items-center justify-center border text-[10px] ${
+                          isChecked ? 'bg-gold text-black border-gold' : 'border-neutral-600'
+                        }`}>
+                          {isChecked && <Check className="w-3 h-3 stroke-[3]" />}
+                        </div>
+                        <span className="text-xs font-medium text-text-primary">{service.name}</span>
                       </div>
-                      <span className="text-xs font-medium text-text-primary">{service.name}</span>
+                      <span className="text-xs font-semibold text-gold font-display">
+                        {service.priceDisplay}
+                      </span>
                     </div>
-                    <span className="text-xs font-semibold text-gold font-display">
-                      {service.priceDisplay}
-                    </span>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           </div>
+
+          {submitError && (
+            <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/35 text-xs text-rose-300">
+              {submitError}
+            </div>
+          )}
 
           {/* Action Footer with Safe Area Support */}
           <div className="pt-3 pb-2 sm:pb-0 border-t border-border-discrete/60 flex items-center gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 py-3 sm:py-2.5 rounded-xl text-xs font-semibold bg-bg-secondary hover:bg-bg-card border border-border-discrete text-[#D4D4D4] transition-colors active:scale-[0.98]"
+              disabled={isSaving}
+              className="flex-1 py-3 sm:py-2.5 rounded-xl text-xs font-semibold bg-bg-secondary hover:bg-bg-card border border-border-discrete text-[#D4D4D4] transition-colors active:scale-[0.98] disabled:opacity-60"
             >
               Cancelar
             </button>
             <button
               type="submit"
-              className="flex-1 py-3 sm:py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-gold to-gold-light text-black shadow-gold-sm hover:scale-[1.01] active:scale-[0.98] transition-all flex items-center justify-center gap-1.5"
+              disabled={isSaving || selectedServices.length === 0 || !selectedBarber}
+              className="flex-1 py-3 sm:py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-gold to-gold-light text-black shadow-gold-sm hover:scale-[1.01] active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 disabled:opacity-60"
             >
               <Plus className="w-4 h-4" />
-              <span>Salvar Agendamento</span>
+              <span>{isSaving ? 'Salvando...' : 'Salvar Agendamento'}</span>
             </button>
           </div>
         </form>

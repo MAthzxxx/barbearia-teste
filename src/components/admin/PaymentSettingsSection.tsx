@@ -27,42 +27,64 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
   const [receiverCity, setReceiverCity] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSaved, setIsSaved] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
-    const saved = pixPaymentService.getSettings(barberId);
-    setEnabled(saved.enabled);
-    setPixKeyType(saved.pixKeyType);
-    setPixKey(saved.pixKey);
-    setReceiverName(saved.receiverName);
-    setReceiverCity(saved.receiverCity);
+    let active = true;
+
+    const applySettings = (saved: ReturnType<typeof pixPaymentService.getSettings>) => {
+      setEnabled(saved.enabled);
+      setPixKeyType(saved.pixKeyType);
+      setPixKey(saved.pixKey);
+      setReceiverName(saved.receiverName);
+      setReceiverCity(saved.receiverCity);
+    };
+
+    applySettings(pixPaymentService.getSettings(barberId));
     setErrorMessage(null);
     setIsSaved(false);
+
+    pixPaymentService.fetchSettings(barberId).then(({ settings, error }) => {
+      if (!active) return;
+      applySettings(settings);
+      if (error) setErrorMessage(error);
+    });
+
+    return () => {
+      active = false;
+    };
   }, [barberId]);
 
   const currentPlaceholder =
     PIX_KEY_TYPE_OPTIONS.find((o) => o.id === pixKeyType)?.placeholder || '';
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
     setErrorMessage(null);
     setIsSaved(false);
+    setIsSaving(true);
 
-    const res = pixPaymentService.saveSettings(barberId, {
-      enabled,
-      pixKeyType,
-      pixKey,
-      receiverName,
-      receiverCity,
-    });
+    try {
+      const res = await pixPaymentService.saveSettings(barberId, {
+        enabled,
+        pixKeyType,
+        pixKey,
+        receiverName,
+        receiverCity,
+      });
 
-    if (!res.success) {
-      setErrorMessage(res.error || 'Verifique os dados informados.');
-      return;
+      if (!res.success) {
+        setErrorMessage(res.error || 'Verifique os dados informados.');
+        return;
+      }
+
+      setIsSaved(true);
+      if (onSaved) onSaved();
+      setTimeout(() => setIsSaved(false), 3000);
+    } finally {
+      setIsSaving(false);
     }
-
-    setIsSaved(true);
-    if (onSaved) onSaved();
-    setTimeout(() => setIsSaved(false), 3000);
   };
 
   return (

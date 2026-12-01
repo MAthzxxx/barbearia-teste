@@ -1,4 +1,6 @@
 import type { Appointment } from './appointmentService';
+import { supabase, isSupabaseConfigured } from '../utils/supabase';
+import { authService } from './authService';
 
 export type ReminderLeadMinutes = 30 | 60 | 120 | 1440;
 
@@ -41,6 +43,8 @@ export interface WhatsAppConnectionState {
 
 export interface WhatsAppBarberSettings {
   autoSendConfirmation: boolean;
+  autoReminderEnabled: boolean;
+  reminderMinutesBefore: ReminderLeadMinutes;
   phone: string;
 }
 
@@ -52,17 +56,62 @@ export interface WhatsAppDeliveryLog {
   clientPhone: string;
   barberId: string;
   status: 'enviado' | 'falha' | 'desconectado';
+  type?: 'confirmation' | 'reminder' | 'cancellation';
   details?: string;
 }
 
-const SETTINGS_KEY_PREFIX = 'barberstudio_whatsapp_settings_';
-const LOGS_KEY = 'barberstudio_whatsapp_logs_v1';
-const SENT_APPOINTMENTS_KEY = 'barberstudio_whatsapp_sent_apts_v1';
-const SENT_CANCELLATIONS_KEY = 'barberstudio_whatsapp_sent_cancels_v1';
+interface BarberWhatsAppSettingsRow {
+  barber_id: string;
+  instance_name: string;
+  phone: string;
+  auto_send_confirmation: boolean;
+  auto_reminder_enabled: boolean;
+  reminder_minutes_before: number;
+  updated_at: string;
+}
+
+interface ReminderJobRow {
+  appointment_id: string;
+  barber_id: string;
+  client_name: string;
+  client_phone: string;
+  date_key: string;
+  date_display: string;
+  time: string;
+  scheduled_for: string;
+  lead_minutes: number;
+  appointment_status: 'confirmed' | 'completed' | 'cancelled';
+  reminder_status: 'scheduled' | 'sending' | 'sent' | 'skipped' | 'cancelled' | 'failed';
+  skip_reason: string | null;
+  sent_at: string | null;
+  last_error: string | null;
+}
+
+interface DeliveryLogRow {
+  id: string;
+  barber_id: string;
+  appointment_id: string | null;
+  message_type: 'confirmation' | 'reminder' | 'cancellation';
+  client_name: string;
+  client_phone: string;
+  status: 'enviado' | 'falha' | 'desconectado';
+  details: string | null;
+  created_at: string;
+}
+
+function normalizeLeadMinutes(val: number): ReminderLeadMinutes {
+  if (val === 30 || val === 60 || val === 120 || val === 1440) return val;
+  return 60;
+}
 
 class WhatsAppService {
+  private settingsCache = new Map<string, WhatsAppBarberSettings>();
+  private logsCache = new Map<string, WhatsAppDeliveryLog[]>();
+  private sentConfirmationIds = new Set<string>();
+  private sentCancellationIds = new Set<string>();
+
   /**
-   * Consulta o status de conexão da instância do barbeiro
+   * Consulta o status de conexão da instância do barbeiro na Evolution API local
    */
   public async getStatus(barberId: string): Promise<WhatsAppConnectionState> {
     try {
@@ -83,10 +132,10 @@ class WhatsAppService {
   }
 
   /**
-   * Solicita um código de pareamento real para o WhatsApp do barbeiro
+   * Solicita um código de pareamento real para o WhatsApp do barbeiro via Evolution API
    */
   public async requestPairingCode(
-    barberId: string, 
+    barberId: string,
     phone: string
   ): Promise<{ success: boolean; pairingCode?: string; alreadyConnected?: boolean; error?: string }> {
     try {
@@ -101,14 +150,13 @@ class WhatsAppService {
         return { success: true, alreadyConnected: true };
       }
       if (res.ok && data.success && data.pairingCode) {
-        // Salva o telefone nas preferências do barbeiro
-        this.saveSettings(barberId, { phone });
+        void this.saveSettings(barberId, { phone });
         return { success: true, pairingCode: data.pairingCode };
       }
 
-      return { 
-        success: false, 
-        error: data.error || data.details?.message || 'Falha ao solicitar código de pareamento' 
+      return {
+        success: false,
+        error: data.error || data.details?.message || 'Falha ao solicitar código de pareamento',
       };
     } catch (err: any) {
       console.error('[WhatsApp Service] Erro ao parear:', err);
@@ -117,7 +165,7 @@ class WhatsAppService {
   }
 
   /**
-   * Desconecta a sessão do WhatsApp do barbeiro
+   * Desconecta a sessão do WhatsApp do barbeiro na Evolution API
    */
   public async disconnect(barberId: string): Promise<boolean> {
     try {
@@ -134,37 +182,104 @@ class WhatsAppService {
   }
 
   /**
-   * Obtém as configurações do barbeiro (ativação de envio automático e telefone)
+   * Retorna as configurações em memória do barbeiro (carregadas de public.barber_whatsapp_settings)
    */
   public getSettings(barberId: string): WhatsAppBarberSettings {
-    try {
-      const stored = localStorage.getItem(`${SETTINGS_KEY_PREFIX}${barberId}`);
-      if (stored) {
-        return JSON.parse(stored);
+    return (
+      this.settingsCache.get(barberId) || {
+        autoSendConfirmation: true,
+        autoReminderEnabled: true,
+        reminderMinutesBefore: 60,
+        phone: '',
       }
-    } catch (e) {
-      console.error('[WhatsApp Service] Erro ao ler settings:', e);
-    }
-    // Padrão: ativado
-    return { autoSendConfirmation: true, phone: '' };
+    );
   }
 
   /**
-   * Salva configurações do barbeiro
+   * Carrega configurações individuais de WhatsApp do barbeiro autenticado no Supabase
    */
-  public saveSettings(barberId: string, partial: Partial<WhatsAppBarberSettings>): void {
+  public async fetchSettings(barberId: string): Promise<WhatsAppBarberSettings> {
+    if (!barberId || !isSupabaseConfigured || !supabase) {
+      return this.getSettings(barberId);
+    }
+
     try {
-      const current = this.getSettings(barberId);
-      const updated = { ...current, ...partial };
-      localStorage.setItem(`${SETTINGS_KEY_PREFIX}${barberId}`, JSON.stringify(updated));
-    } catch (e) {
-      console.error('[WhatsApp Service] Erro ao salvar settings:', e);
+      const { data, error } = await supabase
+        .from('barber_whatsapp_settings')
+        .select(
+          'barber_id, instance_name, phone, auto_send_confirmation, auto_reminder_enabled, reminder_minutes_before, updated_at'
+        )
+        .eq('barber_id', barberId)
+        .maybeSingle();
+
+      if (!error && data) {
+        const row = data as BarberWhatsAppSettingsRow;
+        const mapped: WhatsAppBarberSettings = {
+          autoSendConfirmation: row.auto_send_confirmation !== false,
+          autoReminderEnabled: row.auto_reminder_enabled !== false,
+          reminderMinutesBefore: normalizeLeadMinutes(row.reminder_minutes_before),
+          phone: row.phone || '',
+        };
+        this.settingsCache.set(barberId, mapped);
+        return mapped;
+      }
+    } catch (err) {
+      console.error('[WhatsApp Service] Erro ao buscar settings no Supabase:', err);
+    }
+
+    return this.getSettings(barberId);
+  }
+
+  /**
+   * Salva configurações individuais do barbeiro em public.barber_whatsapp_settings
+   */
+  public async saveSettings(
+    barberId: string,
+    partial: Partial<WhatsAppBarberSettings>
+  ): Promise<{ success: boolean; settings: WhatsAppBarberSettings; error?: string }> {
+    const current = this.getSettings(barberId);
+    const merged: WhatsAppBarberSettings = { ...current, ...partial };
+    this.settingsCache.set(barberId, merged);
+
+    if (!isSupabaseConfigured || !supabase) {
+      return { success: true, settings: merged };
+    }
+
+    try {
+      const { error } = await supabase.from('barber_whatsapp_settings').upsert(
+        {
+          barber_id: barberId,
+          instance_name: `barber-${barberId}`,
+          phone: merged.phone || '',
+          auto_send_confirmation: merged.autoSendConfirmation,
+          auto_reminder_enabled: merged.autoReminderEnabled,
+          reminder_minutes_before: merged.reminderMinutesBefore,
+        },
+        { onConflict: 'barber_id' }
+      );
+
+      if (error) {
+        console.error('[WhatsApp Service] Erro ao salvar settings no Supabase:', error);
+        return {
+          success: false,
+          settings: merged,
+          error: 'Não foi possível salvar as preferências do WhatsApp no banco de dados.',
+        };
+      }
+
+      return { success: true, settings: merged };
+    } catch (err) {
+      console.error('[WhatsApp Service] Falha de conexão ao salvar settings:', err);
+      return {
+        success: false,
+        settings: merged,
+        error: 'Erro de conexão ao salvar preferências do WhatsApp.',
+      };
     }
   }
 
   /**
-   * Envia automaticamente a confirmação do agendamento
-   * Protegido contra duplicação e falhas silenciosas
+   * Envia automaticamente a confirmação do agendamento via Evolution API (preservando integração)
    */
   public async sendAppointmentConfirmation(
     appointment: Appointment,
@@ -172,22 +287,21 @@ class WhatsAppService {
   ): Promise<{ sent: boolean; reason?: string }> {
     const barberId = appointment.barberId || 'carlos-silva';
 
-    // 1. Verifica se o barbeiro ativou o envio automático
     const settings = this.getSettings(barberId);
     if (!settings.autoSendConfirmation) {
-      this.recordLog({
+      void this.recordLog({
         appointmentId: appointment.id,
         clientName: appointment.clientName,
         clientPhone: appointment.clientPhone,
         barberId,
+        type: 'confirmation',
         status: 'desconectado',
         details: 'Envio automático desativado pelo barbeiro',
       });
       return { sent: false, reason: 'AUTO_SEND_DISABLED' };
     }
 
-    // 2. Verifica deduplicação (impede envio duplicado para o mesmo agendamento)
-    if (this.isAlreadySent(appointment.id)) {
+    if (this.sentConfirmationIds.has(appointment.id)) {
       return { sent: false, reason: 'DUPLICATE_PREVENTED' };
     }
 
@@ -211,25 +325,26 @@ class WhatsAppService {
       const data = await res.json();
 
       if (res.ok && data.sent) {
-        this.markAsSent(appointment.id);
-        this.recordLog({
+        this.sentConfirmationIds.add(appointment.id);
+        void this.recordLog({
           appointmentId: appointment.id,
           clientName: appointment.clientName,
           clientPhone: appointment.clientPhone,
           barberId,
+          type: 'confirmation',
           status: 'enviado',
           details: `Enviado com sucesso (ID: ${data.messageId || 'OK'})`,
         });
         return { sent: true };
       }
 
-      // Se não enviou porque está desconectado ou falhou
       const status = data.reason === 'WHATSAPP_NOT_CONNECTED' ? 'desconectado' : 'falha';
-      this.recordLog({
+      void this.recordLog({
         appointmentId: appointment.id,
         clientName: appointment.clientName,
         clientPhone: appointment.clientPhone,
         barberId,
+        type: 'confirmation',
         status,
         details: data.message || data.error || 'Falha no envio da mensagem',
       });
@@ -237,11 +352,12 @@ class WhatsAppService {
       return { sent: false, reason: data.reason || 'FAILED' };
     } catch (err: any) {
       console.error('[WhatsApp Service] Falha ao enviar confirmação:', err);
-      this.recordLog({
+      void this.recordLog({
         appointmentId: appointment.id,
         clientName: appointment.clientName,
         clientPhone: appointment.clientPhone,
         barberId,
+        type: 'confirmation',
         status: 'falha',
         details: err?.message || 'Erro de comunicação de rede',
       });
@@ -250,8 +366,7 @@ class WhatsAppService {
   }
 
   /**
-   * Envia automaticamente a notificação de cancelamento pelo WhatsApp conectado ao barbeiro
-   * (somente quando o envio automático estiver ativo e com proteção contra duplicidade)
+   * Envia automaticamente a notificação de cancelamento via Evolution API
    */
   public async sendAppointmentCancellation(
     appointment: Appointment,
@@ -259,22 +374,21 @@ class WhatsAppService {
   ): Promise<{ sent: boolean; reason?: string }> {
     const barberId = appointment.barberId || 'carlos-silva';
 
-    // 1. Verifica se o envio automático está ativo para o barbeiro
     const settings = this.getSettings(barberId);
     if (!settings.autoSendConfirmation) {
-      this.recordLog({
+      void this.recordLog({
         appointmentId: appointment.id,
         clientName: appointment.clientName,
         clientPhone: appointment.clientPhone,
         barberId,
+        type: 'cancellation',
         status: 'desconectado',
         details: 'Cancelamento não enviado: envio automático desativado pelo barbeiro',
       });
       return { sent: false, reason: 'AUTO_SEND_DISABLED' };
     }
 
-    // 2. Deduplicação de cancelamento
-    if (this.isCancellationAlreadySent(appointment.id)) {
+    if (this.sentCancellationIds.has(appointment.id)) {
       return { sent: false, reason: 'DUPLICATE_PREVENTED' };
     }
 
@@ -298,12 +412,13 @@ class WhatsAppService {
       const data = await res.json();
 
       if (res.ok && data.sent) {
-        this.markCancellationAsSent(appointment.id);
-        this.recordLog({
+        this.sentCancellationIds.add(appointment.id);
+        void this.recordLog({
           appointmentId: appointment.id,
           clientName: appointment.clientName,
           clientPhone: appointment.clientPhone,
           barberId,
+          type: 'cancellation',
           status: 'enviado',
           details: `Notificação de cancelamento enviada (ID: ${data.messageId || 'OK'})`,
         });
@@ -311,22 +426,24 @@ class WhatsAppService {
       }
 
       const status = data.reason === 'WHATSAPP_NOT_CONNECTED' ? 'desconectado' : 'falha';
-      this.recordLog({
+      void this.recordLog({
         appointmentId: appointment.id,
         clientName: appointment.clientName,
         clientPhone: appointment.clientPhone,
         barberId,
+        type: 'cancellation',
         status,
         details: data.message || data.error || 'Falha no envio da notificação de cancelamento',
       });
       return { sent: false, reason: data.reason || 'FAILED' };
     } catch (err: any) {
       console.error('[WhatsApp Service] Falha ao enviar notificação de cancelamento:', err);
-      this.recordLog({
+      void this.recordLog({
         appointmentId: appointment.id,
         clientName: appointment.clientName,
         clientPhone: appointment.clientPhone,
         barberId,
+        type: 'cancellation',
         status: 'falha',
         details: err?.message || 'Erro de comunicação ao notificar cancelamento',
       });
@@ -334,154 +451,209 @@ class WhatsAppService {
     }
   }
 
-  private isCancellationAlreadySent(appointmentId: string): boolean {
-    try {
-      const raw = localStorage.getItem(SENT_CANCELLATIONS_KEY);
-      if (!raw) return false;
-      const set: string[] = JSON.parse(raw);
-      return set.includes(appointmentId);
-    } catch {
-      return false;
-    }
-  }
-
-  private markCancellationAsSent(appointmentId: string): void {
-    try {
-      const raw = localStorage.getItem(SENT_CANCELLATIONS_KEY);
-      const set: string[] = raw ? JSON.parse(raw) : [];
-      if (!set.includes(appointmentId)) {
-        set.push(appointmentId);
-        if (set.length > 500) set.shift();
-        localStorage.setItem(SENT_CANCELLATIONS_KEY, JSON.stringify(set));
-      }
-    } catch {
-      // Ignora erro
-    }
-  }
-
   /**
-   * Verifica se o agendamento já recebeu confirmação
+   * Registra log de envio em memória e persiste em public.whatsapp_delivery_logs quando o barbeiro está autenticado
    */
-  private isAlreadySent(appointmentId: string): boolean {
+  private async recordLog(log: Omit<WhatsAppDeliveryLog, 'id' | 'timestamp'>): Promise<void> {
+    const newEntry: WhatsAppDeliveryLog = {
+      ...log,
+      id: `wlog_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      timestamp: new Date().toISOString(),
+    };
+
+    const existing = this.logsCache.get(log.barberId) || [];
+    this.logsCache.set(log.barberId, [newEntry, ...existing].slice(0, 80));
+
+    // Somente persiste no Supabase se o barbeiro dono estiver autenticado (respeita RLS wa_logs_barber_only)
+    const loggedUser = authService.getUser();
+    if (!supabase || !loggedUser || loggedUser.barberId !== log.barberId) {
+      return;
+    }
+
     try {
-      const raw = localStorage.getItem(SENT_APPOINTMENTS_KEY);
-      if (!raw) return false;
-      const set: string[] = JSON.parse(raw);
-      return set.includes(appointmentId);
-    } catch {
-      return false;
+      await supabase.from('whatsapp_delivery_logs').insert({
+        id: newEntry.id,
+        barber_id: log.barberId,
+        appointment_id: log.appointmentId || null,
+        message_type: log.type || 'confirmation',
+        client_name: log.clientName,
+        client_phone: log.clientPhone,
+        status: log.status,
+        details: log.details || null,
+      });
+    } catch (err) {
+      console.warn('[WhatsApp Service] Aviso ao gravar log no Supabase:', err);
     }
   }
 
-  /**
-   * Marca agendamento como enviado
-   */
-  private markAsSent(appointmentId: string): void {
-    try {
-      const raw = localStorage.getItem(SENT_APPOINTMENTS_KEY);
-      const set: string[] = raw ? JSON.parse(raw) : [];
-      if (!set.includes(appointmentId)) {
-        set.push(appointmentId);
-        // Limita tamanho do histórico de deduplicação
-        if (set.length > 500) set.shift();
-        localStorage.setItem(SENT_APPOINTMENTS_KEY, JSON.stringify(set));
-      }
-    } catch {
-      // Ignora erro
-    }
-  }
-
-  /**
-   * Registra log real da tentativa de envio
-   */
-  private recordLog(log: Omit<WhatsAppDeliveryLog, 'id' | 'timestamp'>): void {
-    try {
-      const raw = localStorage.getItem(LOGS_KEY);
-      const list: WhatsAppDeliveryLog[] = raw ? JSON.parse(raw) : [];
-      const newEntry: WhatsAppDeliveryLog = {
-        ...log,
-        id: `wlog_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-        timestamp: new Date().toISOString(),
-      };
-      list.unshift(newEntry);
-      // Limita a 50 logs mais recentes
-      if (list.length > 50) list.pop();
-      localStorage.setItem(LOGS_KEY, JSON.stringify(list));
-    } catch (e) {
-      console.error('[WhatsApp Service] Erro ao registrar log:', e);
-    }
-  }
-
-  /**
-   * Obtém histórico de logs de envio do barbeiro
-   */
   public getLogs(barberId: string): WhatsAppDeliveryLog[] {
+    return this.logsCache.get(barberId) || [];
+  }
+
+  /**
+   * Carrega logs reais persistidos em public.whatsapp_delivery_logs para o barbeiro autenticado
+   */
+  public async fetchLogsFromSupabase(barberId: string): Promise<WhatsAppDeliveryLog[]> {
+    if (!isSupabaseConfigured || !supabase || !barberId) {
+      return this.getLogs(barberId);
+    }
+
     try {
-      const raw = localStorage.getItem(LOGS_KEY);
-      if (!raw) return [];
-      const list: WhatsAppDeliveryLog[] = JSON.parse(raw);
-      return list.filter(l => l.barberId === barberId);
-    } catch {
-      return [];
+      const { data, error } = await supabase
+        .from('whatsapp_delivery_logs')
+        .select('id, barber_id, appointment_id, message_type, client_name, client_phone, status, details, created_at')
+        .eq('barber_id', barberId)
+        .order('created_at', { ascending: false })
+        .limit(80);
+
+      if (error) {
+        console.warn('[WhatsApp Service] Erro ao ler delivery logs no Supabase:', error.message);
+        return this.getLogs(barberId);
+      }
+
+      const mapped: WhatsAppDeliveryLog[] = ((data || []) as DeliveryLogRow[]).map((row) => ({
+        id: row.id,
+        barberId: row.barber_id,
+        appointmentId: row.appointment_id || '',
+        type: row.message_type,
+        clientName: row.client_name,
+        clientPhone: row.client_phone,
+        status: row.status,
+        details: row.details || undefined,
+        timestamp: row.created_at,
+      }));
+
+      this.logsCache.set(barberId, mapped);
+      return mapped;
+    } catch (err) {
+      console.error('[WhatsApp Service] Falha ao buscar logs no Supabase:', err);
+      return this.getLogs(barberId);
     }
   }
 
   /**
-   * Obtém preferências, fila pendente e logs reais de lembretes do backend para este barbeiro
+   * Obtém preferências, fila de lembretes e logs combinando Supabase + proxy local da Evolution API
    */
   public async getReminderData(barberId: string): Promise<{
     settings: WhatsAppReminderSettings;
     jobs: WhatsAppReminderJob[];
     logs: WhatsAppDeliveryLog[];
   }> {
-    const fallback: WhatsAppReminderSettings = {
+    const dbSettings = await this.fetchSettings(barberId);
+    const dbLogs = await this.fetchLogsFromSupabase(barberId);
+
+    let dbJobs: WhatsAppReminderJob[] = [];
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { data } = await supabase
+          .from('whatsapp_reminder_jobs')
+          .select(
+            'appointment_id, barber_id, client_name, client_phone, date_key, date_display, time, scheduled_for, lead_minutes, appointment_status, reminder_status, skip_reason, sent_at, last_error'
+          )
+          .eq('barber_id', barberId)
+          .order('scheduled_for', { ascending: false })
+          .limit(100);
+
+        dbJobs = ((data || []) as ReminderJobRow[]).map((row) => ({
+          appointmentId: row.appointment_id,
+          barberId: row.barber_id,
+          clientName: row.client_name,
+          clientPhone: row.client_phone,
+          dateKey: row.date_key,
+          dateDisplay: row.date_display,
+          time: row.time,
+          scheduledForIso: row.scheduled_for,
+          leadMinutes: normalizeLeadMinutes(row.lead_minutes),
+          appointmentStatus: row.appointment_status,
+          reminderStatus: row.reminder_status,
+          skipReason: row.skip_reason || undefined,
+          sentAt: row.sent_at || undefined,
+          lastError: row.last_error || undefined,
+        }));
+      } catch {
+        // Segue com fallback
+      }
+    }
+
+    const settings: WhatsAppReminderSettings = {
       barberId,
-      autoReminderEnabled: true,
-      reminderMinutesBefore: 60,
+      autoReminderEnabled: dbSettings.autoReminderEnabled,
+      reminderMinutesBefore: dbSettings.reminderMinutesBefore,
       updatedAt: null,
     };
 
+    // Mescla logs/jobs do agendador local da Evolution API quando disponível
     try {
-      const res = await fetch(`/api/whatsapp/reminders/settings?barberId=${encodeURIComponent(barberId)}`);
-      if (!res.ok) {
-        return { settings: fallback, jobs: [], logs: [] };
+      const res = await fetch(
+        `/api/whatsapp/reminders/settings?barberId=${encodeURIComponent(barberId)}`
+      );
+      if (res.ok) {
+        const proxyData = await res.json();
+        const proxyLogs: WhatsAppDeliveryLog[] = Array.isArray(proxyData?.logs)
+          ? proxyData.logs
+          : [];
+        const proxyJobs: WhatsAppReminderJob[] = Array.isArray(proxyData?.jobs)
+          ? proxyData.jobs
+          : [];
+
+        const jobsMap = new Map<string, WhatsAppReminderJob>();
+        for (const j of [...proxyJobs, ...dbJobs]) {
+          jobsMap.set(j.appointmentId, j);
+        }
+
+        const logsMap = new Map<string, WhatsAppDeliveryLog>();
+        for (const l of [...dbLogs, ...proxyLogs]) {
+          logsMap.set(l.id, l);
+        }
+
+        return {
+          settings,
+          jobs: Array.from(jobsMap.values()),
+          logs: Array.from(logsMap.values()).sort(
+            (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+          ),
+        };
       }
-      const data = await res.json();
-      return {
-        settings: data?.settings || fallback,
-        jobs: Array.isArray(data?.jobs) ? data.jobs : [],
-        logs: Array.isArray(data?.logs) ? data.logs : [],
-      };
-    } catch (err) {
-      console.error('[WhatsApp Service] Falha ao carregar configurações de lembretes:', err);
-      return { settings: fallback, jobs: [], logs: [] };
+    } catch {
+      // Em produção (Cloudflare/Vercel sem proxy local), usa os dados do Supabase sem erro
     }
+
+    return {
+      settings,
+      jobs: dbJobs,
+      logs: dbLogs,
+    };
   }
 
   /**
-   * Salva as preferências de lembretes automáticos deste barbeiro no backend persistente
+   * Salva preferências de lembretes automáticos no Supabase e sincroniza com o proxy local da Evolution API
    */
   public async saveReminderSettings(
     barberId: string,
     partial: Partial<Pick<WhatsAppReminderSettings, 'autoReminderEnabled' | 'reminderMinutesBefore'>>
   ): Promise<WhatsAppReminderSettings | null> {
+    const saved = await this.saveSettings(barberId, partial);
+
     try {
-      const res = await fetch('/api/whatsapp/reminders/settings', {
+      await fetch('/api/whatsapp/reminders/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ barberId, ...partial }),
       });
-      if (!res.ok) return null;
-      const data = await res.json();
-      return data?.settings || null;
-    } catch (err) {
-      console.error('[WhatsApp Service] Falha ao salvar configurações de lembretes:', err);
-      return null;
+    } catch {
+      // Proxy local opcional em ambiente remoto
     }
+
+    return {
+      barberId,
+      autoReminderEnabled: saved.settings.autoReminderEnabled,
+      reminderMinutesBefore: saved.settings.reminderMinutesBefore,
+      updatedAt: new Date().toISOString(),
+    };
   }
 
   /**
-   * Sincroniza criação, alteração de status ou reagendamento na fila persistente do backend
+   * Sincroniza lembrete na fila da Evolution API local
    */
   public async syncAppointmentReminder(
     appointment: Appointment,
@@ -507,14 +679,11 @@ class WhatsAppService {
           createdAt: appointment.createdAt,
         }),
       });
-    } catch (err) {
-      console.error('[WhatsApp Service] Falha ao sincronizar lembrete no backend:', err);
+    } catch {
+      // Proxy local indisponível — o job no Supabase já foi criado/atualizado pelo banco
     }
   }
 
-  /**
-   * Cancela lembrete pendente quando um agendamento é excluído
-   */
   public async deleteAppointmentReminder(appointmentId: string): Promise<void> {
     try {
       await fetch('/api/whatsapp/reminders/delete-appointment', {
@@ -522,14 +691,11 @@ class WhatsAppService {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ appointmentId }),
       });
-    } catch (err) {
-      console.error('[WhatsApp Service] Falha ao remover lembrete no backend:', err);
+    } catch {
+      // Proxy local indisponível — CASCADE no Supabase já remove o job
     }
   }
 
-  /**
-   * Aplica máscara de telefone brasileiro: (DD) 9XXXX-XXXX
-   */
   public formatPhoneInput(value: string): string {
     const numbers = value.replace(/\D/g, '').slice(0, 11);
     if (!numbers) return '';

@@ -152,30 +152,31 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   maxDaysAhead = 30,
 }) => {
   // Filter allowed barbers: must be among default barbers (Carlos or Rafael)
-  // AND must offer all currently selected services
+  // Profissionais ativos vindos do Supabase que oferecem todos os serviços selecionados
   const allowedBarbers = useMemo(() => {
     const selectedIds = selectedServices.map((s) => s.id);
-    const capableBarberIds = servicesService.getBarbersOfferingServices(selectedIds);
-
-    return config.team.filter(
-      (b) =>
-        (b.id === 'carlos-silva' || b.id === 'rafael-mendes') &&
-        capableBarberIds.includes(b.id)
+    const capableBarberIds = servicesService.getBarbersOfferingServices(
+      selectedIds,
+      config.barbershopId
     );
-  }, [config.team, selectedServices]);
+
+    return config.team.filter((b) => capableBarberIds.includes(b.id));
+  }, [config.team, config.barbershopId, selectedServices]);
 
   const [selectedBarber, setSelectedBarber] = useState<TeamMember | null>(() => {
-    if (initialBarber && (initialBarber.id === 'carlos-silva' || initialBarber.id === 'rafael-mendes')) {
+    if (initialBarber && config.team.some((b) => b.id === initialBarber.id)) {
       return initialBarber;
     }
     return null;
   });
   const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [slotsRefreshTick, setSlotsRefreshTick] = useState(0);
 
   // Generate dynamic days (30 days ahead) considering custom barber schedule
   const calendarDays = useMemo(
     () => generateCalendarDays(config, maxDaysAhead, selectedBarber, allowedBarbers),
-    [config, maxDaysAhead, selectedBarber, allowedBarbers]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [config, maxDaysAhead, selectedBarber, allowedBarbers, slotsRefreshTick]
   );
 
   const initialDay = useMemo(() => {
@@ -213,6 +214,31 @@ export const BookingModal: React.FC<BookingModalProps> = ({
 
   const calendarScrollRef = useRef<HTMLDivElement>(null);
   const activeConfirmationIdRef = useRef<string | null>(null);
+
+  // Busca horários ocupados em tempo real no Supabase (RPC get_busy_slots) ao abrir ou trocar data/profissional
+  React.useEffect(() => {
+    if (!isOpen || !selectedDay?.dateKey) return;
+    const targetIds = selectedBarber
+      ? [selectedBarber.id]
+      : allowedBarbers.length > 0
+      ? allowedBarbers.map((b) => b.id)
+      : config.team.map((b) => b.id);
+
+    if (targetIds.length > 0) {
+      void appointmentService.fetchBusySlots(targetIds, selectedDay.dateKey);
+    }
+  }, [isOpen, selectedDay?.dateKey, selectedBarber?.id, allowedBarbers, config.team]);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const handleSlotsUpdated = () => setSlotsRefreshTick((t) => t + 1);
+    window.addEventListener('barberstudio_appointments_updated', handleSlotsUpdated);
+    window.addEventListener('barberstudio_schedule_updated', handleSlotsUpdated);
+    return () => {
+      window.removeEventListener('barberstudio_appointments_updated', handleSlotsUpdated);
+      window.removeEventListener('barberstudio_schedule_updated', handleSlotsUpdated);
+    };
+  }, [isOpen]);
 
   const isPixAvailableForSelectedBarber = useMemo(() => {
     return pixPaymentService.isPrepaymentAvailableForBarber(selectedBarber?.id);
@@ -311,10 +337,18 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     }
   }, [isOpen, isCompletedPreview]);
 
+  // Resolve preço e duração específicos do profissional selecionado (quando houver variação por barbeiro)
+  const effectiveSelectedServices = useMemo(() => {
+    if (!selectedBarber) return selectedServices;
+    return selectedServices.map(
+      (s) => servicesService.getServiceForBarber(selectedBarber.id, s.id, config.barbershopId) || s
+    );
+  }, [selectedBarber, selectedServices, config.barbershopId]);
+
   // Compute total duration in minutes internally (not shown to client)
   const totalDuration = useMemo(() => {
-    return selectedServices.reduce((sum, s) => sum + (s.durationMinutes || 30), 0);
-  }, [selectedServices]);
+    return effectiveSelectedServices.reduce((sum, s) => sum + (s.durationMinutes || 30), 0);
+  }, [effectiveSelectedServices]);
 
   // Available slots dynamically filtered by barber schedule, breaks, interval freq and collisions
   const availableSlots = useMemo(() => {
@@ -325,12 +359,13 @@ export const BookingModal: React.FC<BookingModalProps> = ({
       allowedBarbers,
       totalDuration
     );
-  }, [selectedDay, config, totalDuration, selectedBarber, isOpen, allowedBarbers]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedDay, config, totalDuration, selectedBarber, isOpen, allowedBarbers, slotsRefreshTick]);
 
   if (!isOpen) return null;
 
   // Compute total price dynamically
-  const totalPrice = selectedServices.reduce((sum, item) => sum + item.price, 0);
+  const totalPrice = effectiveSelectedServices.reduce((sum, item) => sum + item.price, 0);
   const formatCurrency = (val: number) => `R$ ${val.toFixed(2).replace('.', ',')}`;
   const hasServices = selectedServices.length > 0;
 
@@ -383,13 +418,14 @@ export const BookingModal: React.FC<BookingModalProps> = ({
 
       const usePixPrepayment = isPixAvailableForSelectedBarber && paymentChoice === 'pix';
 
-      // Register appointment in localStorage through the service (com proteção contra duplicidade)
-      const appt = appointmentService.create(
+      // Cria agendamento atômico no Supabase via RPC create_booking (preço, duração, 30 dias e anti-sobreposição no banco)
+      const appt = await appointmentService.createPublicBooking(
         {
           clientName,
           clientPhone,
-          services: selectedServices,
+          services: effectiveSelectedServices,
           barber: selectedBarber,
+          eligibleBarbers: allowedBarbers,
           dateKey: selectedDay.dateKey,
           dateDisplay: `${selectedDay.weekdayLabel} ${selectedDay.dayAndMonth}`,
           time: selectedTime,
@@ -455,15 +491,17 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     }
   };
 
-  const handleDeclarePixPaid = () => {
+  const handleDeclarePixPaid = async () => {
     if (!createdAppointment || !createdAppointment.managementToken) return;
-    const res = appointmentService.declarePixPaymentByClient(
+    const res = await appointmentService.declarePixPaymentByClient(
       createdAppointment.id,
       createdAppointment.managementToken
     );
     if (res.success && res.appointment) {
       setCreatedAppointment(res.appointment);
       setCreatedPaymentStatus(res.appointment.paymentStatus || 'awaiting_verification');
+    } else if (res.error) {
+      setBookingError(res.error);
     }
   };
 

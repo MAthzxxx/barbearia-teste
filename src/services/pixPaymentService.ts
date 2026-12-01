@@ -1,4 +1,5 @@
 import QRCode from 'qrcode';
+import { supabase, isSupabaseConfigured } from '../utils/supabase';
 
 export type PixKeyType = 'cpf' | 'cnpj' | 'email' | 'telefone' | 'aleatoria';
 
@@ -10,6 +11,16 @@ export interface BarberPixSettings {
   receiverName: string;
   receiverCity: string;
   updatedAt: string;
+}
+
+interface BarberPixRow {
+  barber_id: string;
+  enabled: boolean;
+  pix_key_type: PixKeyType;
+  pix_key: string;
+  receiver_name: string;
+  receiver_city: string;
+  updated_at: string;
 }
 
 export const PIX_KEY_TYPE_OPTIONS: Array<{
@@ -24,11 +35,8 @@ export const PIX_KEY_TYPE_OPTIONS: Array<{
   { id: 'aleatoria', label: 'Chave aleatória (EVP)', placeholder: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' },
 ];
 
-const PIX_SETTINGS_KEY_PREFIX = 'barberstudio_pix_settings_v1_';
+export const PIX_SETTINGS_UPDATED_EVENT = 'barberstudio_pix_settings_updated';
 
-/**
- * Remove acentos e caracteres fora do padrão ASCII EMV-Co (BCB BR Code)
- */
 function normalizeEmvText(input: string, maxLen: number): string {
   const cleaned = String(input || '')
     .normalize('NFD')
@@ -40,9 +48,6 @@ function normalizeEmvText(input: string, maxLen: number): string {
   return cleaned.slice(0, maxLen) || 'NAO INFORMADO'.slice(0, maxLen);
 }
 
-/**
- * Formata a chave PIX conforme padrão exigido pelo Banco Central no campo 26.01
- */
 export function formatPixKeyForBrCode(keyType: PixKeyType, rawKey: string): string {
   const trimmed = String(rawKey || '').trim();
   if (!trimmed) return '';
@@ -67,21 +72,14 @@ export function formatPixKeyForBrCode(keyType: PixKeyType, rawKey: string): stri
   if (keyType === 'email') {
     return trimmed.toLowerCase();
   }
-  // Chave aleatória (EVP)
   return trimmed;
 }
 
-/**
- * Monta um campo EMV TLV: ID (2 dígitos) + Tamanho (2 dígitos) + Valor
- */
 function emvField(id: string, value: string): string {
   const len = String(value.length).padStart(2, '0');
   return `${id}${len}${value}`;
 }
 
-/**
- * Calcula CRC16-CCITT (polinômio 0x1021, valor inicial 0xFFFF) exigido pelo padrão PIX BR Code
- */
 export function computeCrc16Ccitt(payload: string): string {
   let crc = 0xffff;
   for (let i = 0; i < payload.length; i++) {
@@ -97,9 +95,6 @@ export function computeCrc16Ccitt(payload: string): string {
   return crc.toString(16).toUpperCase().padStart(4, '0');
 }
 
-/**
- * Gera payload PIX EMV-Co (BR Code / Copia e Cola) válido para bancos brasileiros
- */
 export function generatePixBrCode(params: {
   pixKeyType: PixKeyType;
   pixKey: string;
@@ -123,57 +118,147 @@ export function generatePixBrCode(params: {
   const merchantAccountInfo =
     emvField('00', 'br.gov.bcb.pix') + emvField('01', formattedKey);
 
-  const amountStr = Number.isFinite(params.amount) && params.amount > 0
-    ? params.amount.toFixed(2)
-    : '';
+  const amountStr =
+    Number.isFinite(params.amount) && params.amount > 0 ? params.amount.toFixed(2) : '';
 
   let payload = '';
-  payload += emvField('00', '01'); // Payload Format Indicator
-  payload += emvField('26', merchantAccountInfo); // Merchant Account Info (PIX)
-  payload += emvField('52', '0000'); // Merchant Category Code
-  payload += emvField('53', '986'); // Currency BRL (ISO 4217)
+  payload += emvField('00', '01');
+  payload += emvField('26', merchantAccountInfo);
+  payload += emvField('52', '0000');
+  payload += emvField('53', '986');
   if (amountStr) {
-    payload += emvField('54', amountStr); // Transaction Amount
+    payload += emvField('54', amountStr);
   }
-  payload += emvField('58', 'BR'); // Country Code
-  payload += emvField('59', merchantName); // Merchant Name
-  payload += emvField('60', merchantCity); // Merchant City
-  payload += emvField('62', emvField('05', txid)); // Additional Data Field (txid)
-  payload += '6304'; // CRC16 placeholder
+  payload += emvField('58', 'BR');
+  payload += emvField('59', merchantName);
+  payload += emvField('60', merchantCity);
+  payload += emvField('62', emvField('05', txid));
+  payload += '6304';
 
   const crc = computeCrc16Ccitt(payload);
   return `${payload}${crc}`;
 }
 
+function defaultPixSettings(barberId: string): BarberPixSettings {
+  return {
+    barberId,
+    enabled: false,
+    pixKeyType: 'telefone',
+    pixKey: '',
+    receiverName: '',
+    receiverCity: '',
+    updatedAt: '',
+  };
+}
+
+function mapPixRow(row: BarberPixRow): BarberPixSettings {
+  return {
+    barberId: row.barber_id,
+    enabled: row.enabled === true,
+    pixKeyType: row.pix_key_type || 'cpf',
+    pixKey: row.pix_key || '',
+    receiverName: row.receiver_name || '',
+    receiverCity: row.receiver_city || '',
+    updatedAt: row.updated_at || '',
+  };
+}
+
 class PixPaymentService {
+  private cacheByBarber = new Map<string, BarberPixSettings>();
+
+  private emitUpdated(barberId?: string): void {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent(PIX_SETTINGS_UPDATED_EVENT, { detail: { barberId } }));
+  }
+
   public getSettings(barberId: string | null | undefined): BarberPixSettings {
-    const safeId = barberId || 'carlos-silva';
-    const fallback: BarberPixSettings = {
-      barberId: safeId,
-      enabled: false,
-      pixKeyType: 'telefone',
-      pixKey: '',
-      receiverName: '',
-      receiverCity: '',
-      updatedAt: '',
-    };
+    const safeId = barberId || '';
+    if (!safeId) return defaultPixSettings('');
+    return this.cacheByBarber.get(safeId) || defaultPixSettings(safeId);
+  }
+
+  /**
+   * Carrega as configurações PIX de um profissional diretamente de public.barber_pix_settings.
+   */
+  public async fetchSettings(
+    barberId: string
+  ): Promise<{ settings: BarberPixSettings; error?: string }> {
+    if (!barberId) return { settings: defaultPixSettings('') };
+    if (!isSupabaseConfigured || !supabase) {
+      return {
+        settings: this.getSettings(barberId),
+        error: 'Conexão com o Supabase não configurada.',
+      };
+    }
 
     try {
-      const raw = localStorage.getItem(`${PIX_SETTINGS_KEY_PREFIX}${safeId}`);
-      if (!raw) return fallback;
-      const parsed = JSON.parse(raw) as Partial<BarberPixSettings>;
-      return {
-        ...fallback,
-        ...parsed,
-        barberId: safeId,
-      };
+      const { data, error } = await supabase
+        .from('barber_pix_settings')
+        .select('barber_id, enabled, pix_key_type, pix_key, receiver_name, receiver_city, updated_at')
+        .eq('barber_id', barberId)
+        .maybeSingle();
+
+      if (error) {
+        console.error('[PixPayment] Erro ao carregar configurações PIX:', error);
+        return {
+          settings: this.getSettings(barberId),
+          error: 'Não foi possível carregar as configurações de pagamento.',
+        };
+      }
+
+      const mapped = data ? mapPixRow(data as BarberPixRow) : defaultPixSettings(barberId);
+      this.cacheByBarber.set(barberId, mapped);
+      this.emitUpdated(barberId);
+      return { settings: mapped };
     } catch (err) {
-      console.error('[PixPayment] Erro ao ler configurações de pagamento:', err);
-      return fallback;
+      console.error('[PixPayment] Falha de conexão ao carregar PIX:', err);
+      return {
+        settings: this.getSettings(barberId),
+        error: 'Erro de conexão ao carregar configurações de pagamento.',
+      };
     }
   }
 
-  public validateSettings(settings: Omit<BarberPixSettings, 'barberId' | 'updatedAt'>): string | null {
+  /**
+   * Carrega em lote as configurações PIX habilitadas para os profissionais ativos (checkout público).
+   */
+  public async fetchPublicEnabledSettings(barberIds: string[]): Promise<void> {
+    if (!isSupabaseConfigured || !supabase || barberIds.length === 0) return;
+
+    try {
+      const { data, error } = await supabase
+        .from('barber_pix_settings')
+        .select('barber_id, enabled, pix_key_type, pix_key, receiver_name, receiver_city, updated_at')
+        .in('barber_id', barberIds)
+        .eq('enabled', true);
+
+      if (error) {
+        console.warn('[PixPayment] Aviso ao carregar PIX público:', error.message);
+        return;
+      }
+
+      const enabledSet = new Set<string>();
+      for (const row of (data || []) as BarberPixRow[]) {
+        const mapped = mapPixRow(row);
+        this.cacheByBarber.set(mapped.barberId, mapped);
+        enabledSet.add(mapped.barberId);
+      }
+
+      for (const id of barberIds) {
+        if (!enabledSet.has(id) && !this.cacheByBarber.has(id)) {
+          this.cacheByBarber.set(id, defaultPixSettings(id));
+        }
+      }
+
+      this.emitUpdated();
+    } catch (err) {
+      console.error('[PixPayment] Falha ao carregar PIX público:', err);
+    }
+  }
+
+  public validateSettings(
+    settings: Omit<BarberPixSettings, 'barberId' | 'updatedAt'>
+  ): string | null {
     if (!settings.enabled) return null;
 
     const key = settings.pixKey.trim();
@@ -203,53 +288,71 @@ class PixPaymentService {
     return null;
   }
 
-  public saveSettings(
+  public async saveSettings(
     barberId: string,
     settings: Omit<BarberPixSettings, 'barberId' | 'updatedAt'>
-  ): { success: boolean; settings?: BarberPixSettings; error?: string } {
-    const safeId = barberId || 'carlos-silva';
+  ): Promise<{ success: boolean; settings?: BarberPixSettings; error?: string }> {
+    const safeId = barberId.trim();
+    if (!safeId) return { success: false, error: 'Profissional inválido.' };
+
     const validationError = this.validateSettings(settings);
     if (validationError) {
       return { success: false, error: validationError };
     }
 
-    const payload: BarberPixSettings = {
-      barberId: safeId,
-      enabled: Boolean(settings.enabled),
-      pixKeyType: settings.pixKeyType,
-      pixKey: settings.pixKey.trim(),
-      receiverName: settings.receiverName.trim(),
-      receiverCity: settings.receiverCity.trim(),
-      updatedAt: new Date().toISOString(),
-    };
+    if (!isSupabaseConfigured || !supabase) {
+      return { success: false, error: 'Conexão com o Supabase não configurada.' };
+    }
 
     try {
-      localStorage.setItem(`${PIX_SETTINGS_KEY_PREFIX}${safeId}`, JSON.stringify(payload));
-      window.dispatchEvent(new CustomEvent('barberstudio_pix_settings_updated'));
-      return { success: true, settings: payload };
+      const { data, error } = await supabase
+        .from('barber_pix_settings')
+        .upsert(
+          {
+            barber_id: safeId,
+            enabled: Boolean(settings.enabled),
+            pix_key_type: settings.pixKeyType,
+            pix_key: settings.pixKey.trim(),
+            receiver_name: settings.receiverName.trim(),
+            receiver_city: settings.receiverCity.trim() || 'SAO PAULO',
+          },
+          { onConflict: 'barber_id' }
+        )
+        .select('barber_id, enabled, pix_key_type, pix_key, receiver_name, receiver_city, updated_at')
+        .single();
+
+      if (error || !data) {
+        console.error('[PixPayment] Erro ao salvar configurações PIX:', error);
+        return {
+          success: false,
+          error:
+            error?.code === '42501'
+              ? 'Você só tem permissão para editar suas próprias configurações de pagamento.'
+              : 'Não foi possível salvar as configurações de pagamento no banco de dados.',
+        };
+      }
+
+      const mapped = mapPixRow(data as BarberPixRow);
+      this.cacheByBarber.set(safeId, mapped);
+      this.emitUpdated(safeId);
+      return { success: true, settings: mapped };
     } catch (err) {
-      console.error('[PixPayment] Erro ao salvar configurações de pagamento:', err);
-      return { success: false, error: 'Não foi possível salvar as configurações de pagamento.' };
+      console.error('[PixPayment] Falha ao salvar configurações PIX:', err);
+      return {
+        success: false,
+        error: 'Erro de conexão ao salvar as configurações de pagamento.',
+      };
     }
   }
 
-  /**
-   * Verifica se o barbeiro habilitou e preencheu corretamente o pagamento antecipado via PIX
-   */
   public isPrepaymentAvailableForBarber(barberId: string | null | undefined): boolean {
     if (!barberId) return false;
     const s = this.getSettings(barberId);
     return Boolean(
-      s.enabled &&
-      s.pixKey.trim() &&
-      s.receiverName.trim() &&
-      s.receiverCity.trim()
+      s.enabled && s.pixKey.trim() && s.receiverName.trim() && s.receiverCity.trim()
     );
   }
 
-  /**
-   * Gera código PIX Copia e Cola + QR Code em Data URL (100% local, sem serviços externos)
-   */
   public async generateChargeForAppointment(params: {
     barberId: string;
     appointmentId: string;
@@ -260,7 +363,12 @@ class PixPaymentService {
     receiverName: string;
     receiverCity: string;
   }> {
-    const settings = this.getSettings(params.barberId);
+    let settings = this.getSettings(params.barberId);
+    if (!settings.enabled || !settings.pixKey) {
+      const refreshed = await this.fetchSettings(params.barberId);
+      settings = refreshed.settings;
+    }
+
     if (!settings.enabled || !settings.pixKey || !settings.receiverName || !settings.receiverCity) {
       throw new Error('Pagamento antecipado via PIX não está configurado para este profissional.');
     }

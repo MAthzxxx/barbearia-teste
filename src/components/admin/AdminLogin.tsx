@@ -1,37 +1,47 @@
-import React, { useState } from 'react';
-import { 
-  Lock, 
-  Mail, 
-  Eye, 
-  EyeOff, 
-  ArrowRight, 
-  ShieldCheck, 
+import React, { useState, useEffect } from 'react';
+import {
+  Lock,
+  Mail,
+  Eye,
+  EyeOff,
+  ArrowRight,
+  ShieldCheck,
   ArrowLeft,
   AlertCircle,
-  UserCheck
 } from 'lucide-react';
 import profileLogo from '../../assets/profile-logo.jpg';
-import { barbershopData } from '../../data/barbershopData';
-import { authService, DEMO_BARBER_ACCOUNTS } from '../../services/authService';
+import { AdminUser, authService } from '../../services/authService';
+import { siteConfigService, DEFAULT_BARBERSHOP_ID } from '../../services/siteConfigService';
 
 interface AdminLoginProps {
-  onLoginSuccess: () => void;
+  onLoginSuccess: (user: AdminUser) => void;
   onExit: () => void;
 }
 
 export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onExit }) => {
-  const [email, setEmail] = useState('carlos@barberstudio.com');
-  const [password, setPassword] = useState('carlos123');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [shopBrand, setShopBrand] = useState(() => {
+    const cfg = siteConfigService.getMergedBarbershopConfig(DEFAULT_BARBERSHOP_ID);
+    return { name: cfg.name, logoUrl: cfg.logoUrl || '' };
+  });
 
-  const handleSelectBarberDemo = (accountEmail: string, accountPass: string) => {
-    setEmail(accountEmail);
-    setPassword(accountPass);
-    setErrorMessage(null);
-  };
+  useEffect(() => {
+    const syncBrand = () => {
+      const cfg = siteConfigService.getMergedBarbershopConfig(DEFAULT_BARBERSHOP_ID);
+      setShopBrand({ name: cfg.name, logoUrl: cfg.logoUrl || '' });
+    };
+    syncBrand();
+    void siteConfigService.fetchSettings(DEFAULT_BARBERSHOP_ID);
+    window.addEventListener('barberstudio_site_config_updated', syncBrand);
+    return () => {
+      window.removeEventListener('barberstudio_site_config_updated', syncBrand);
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,10 +50,12 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onExit }
 
     try {
       const res = await authService.login(email, password, rememberMe);
-      if (res.success) {
-        onLoginSuccess();
+      if (res.success && res.user) {
+        onLoginSuccess(res.user);
       } else {
-        setErrorMessage(res.error || 'Credenciais inválidas. Verifique os dados e tente novamente.');
+        setErrorMessage(
+          res.error || 'E-mail ou senha incorretos. Verifique seus dados e tente novamente.'
+        );
       }
     } catch {
       setErrorMessage('Ocorreu um erro ao processar o login. Tente novamente.');
@@ -85,8 +97,8 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onExit }
             <div className="relative mb-3">
               <div className="w-20 h-20 rounded-full border-2 border-gold shadow-gold-md overflow-hidden bg-black flex items-center justify-center p-0.5">
                 <img
-                  src={profileLogo}
-                  alt={barbershopData.name}
+                  src={shopBrand.logoUrl || profileLogo}
+                  alt={shopBrand.name}
                   className="w-full h-full object-cover rounded-full"
                 />
               </div>
@@ -96,7 +108,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onExit }
             </div>
 
             <h1 className="text-xl sm:text-2xl font-bold font-display text-text-primary tracking-tight">
-              {barbershopData.name}
+              {shopBrand.name}
             </h1>
             <p className="text-xs text-gold font-medium mt-0.5 uppercase tracking-wider">
               Login Individual do Profissional
@@ -104,48 +116,6 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onExit }
             <p className="text-[11px] text-[#A3A3A3] mt-1 max-w-xs">
               Acesse sua agenda exclusiva, controle seus atendimentos e acompanhe seu faturamento
             </p>
-          </div>
-
-          {/* Barber Quick Selector Pills */}
-          <div className="mb-5 space-y-2">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#A3A3A3] block text-center">
-              Selecione seu perfil demonstrativo:
-            </span>
-
-            <div className="grid grid-cols-2 gap-2">
-              {Object.values(DEMO_BARBER_ACCOUNTS).map((barber) => {
-                const isSelected = email === barber.email;
-                return (
-                  <button
-                    key={barber.id}
-                    type="button"
-                    onClick={() => handleSelectBarberDemo(barber.email, barber.defaultPass)}
-                    className={`p-2.5 rounded-xl border flex items-center gap-2 text-left transition-all ${
-                      isSelected
-                        ? 'bg-gold/15 border-gold shadow-gold-sm text-text-primary'
-                        : 'bg-bg-secondary/60 border-border-discrete text-[#A3A3A3] hover:border-gold/30'
-                    }`}
-                  >
-                    <img
-                      src={barber.imageUrl}
-                      alt={barber.name}
-                      className="w-8 h-8 rounded-lg object-cover shrink-0 border border-border-discrete/50"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold truncate text-text-primary">
-                        {barber.name.split(' ')[0]}
-                      </p>
-                      <span className="text-[9.5px] text-gold truncate block">
-                        {barber.role}
-                      </span>
-                    </div>
-                    {isSelected && (
-                      <UserCheck className="w-3.5 h-3.5 text-gold shrink-0" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
           </div>
 
           {/* Error Alert */}
@@ -168,10 +138,12 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onExit }
                 <input
                   type="email"
                   required
-                  placeholder="barbeiro@barberstudio.com"
+                  autoComplete="email"
+                  disabled={isLoading}
+                  placeholder="seu@email.com"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="w-full bg-bg-secondary border border-border-discrete focus:border-gold rounded-xl pl-10 pr-4 py-3 text-xs text-text-primary placeholder:text-neutral-500 focus:outline-none transition-colors"
+                  className="w-full bg-bg-secondary border border-border-discrete focus:border-gold rounded-xl pl-10 pr-4 py-3 text-xs text-text-primary placeholder:text-neutral-500 focus:outline-none transition-colors disabled:opacity-60"
                 />
               </div>
             </div>
@@ -186,14 +158,16 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onExit }
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
+                  autoComplete="current-password"
+                  disabled={isLoading}
                   placeholder="••••••••"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="w-full bg-bg-secondary border border-border-discrete focus:border-gold rounded-xl pl-10 pr-11 py-3 text-xs text-text-primary placeholder:text-neutral-500 focus:outline-none transition-colors"
+                  className="w-full bg-bg-secondary border border-border-discrete focus:border-gold rounded-xl pl-10 pr-11 py-3 text-xs text-text-primary placeholder:text-neutral-500 focus:outline-none transition-colors disabled:opacity-60"
                 />
                 <button
                   type="button"
-                  onClick={() => setShowPassword(prev => !prev)}
+                  onClick={() => setShowPassword((prev) => !prev)}
                   className="absolute right-3.5 top-3.5 text-[#A3A3A3] hover:text-gold transition-colors"
                   aria-label={showPassword ? 'Ocultar senha' : 'Exibir senha'}
                 >
@@ -212,6 +186,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onExit }
                 <input
                   type="checkbox"
                   checked={rememberMe}
+                  disabled={isLoading}
                   onChange={(e) => setRememberMe(e.target.checked)}
                   className="w-4 h-4 rounded bg-bg-secondary border-border-discrete text-gold focus:ring-0 focus:ring-offset-0 cursor-pointer accent-[#C9A45C]"
                 />
@@ -241,18 +216,12 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onExit }
               )}
             </button>
           </form>
-
-          {/* Quick Credential Helper Note */}
-          <div className="mt-5 pt-3.5 border-t border-border-discrete/40 text-center text-[10.5px] text-[#A3A3A3] space-y-0.5">
-            <p>Carlos Silva: <code className="text-gold">carlos@barberstudio.com</code> / <code className="text-gold">carlos123</code></p>
-            <p>Rafael Mendes: <code className="text-gold">rafael@barberstudio.com</code> / <code className="text-gold">rafael123</code></p>
-          </div>
         </div>
       </div>
 
       {/* Footer Note */}
       <footer className="text-center text-[10px] text-neutral-500 z-10">
-        <p>© 2026 {barbershopData.name} • Painel Individual do Barbeiro</p>
+        <p>© 2026 {shopBrand.name} • Painel Individual do Barbeiro</p>
       </footer>
     </div>
   );

@@ -178,23 +178,45 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     );
   };
 
-  // Carrega dados iniciais do barbeiro
+  // Carrega dados iniciais do barbeiro diretamente do Supabase
   useEffect(() => {
+    let active = true;
     setActiveSection(null);
-    const settings = whatsappService.getSettings(barberId);
-    setAutoSend(settings.autoSendConfirmation);
-    if (settings.phone) {
-      setPhoneInput(whatsappService.formatPhoneInput(settings.phone));
-    } else {
-      setPhoneInput('');
-    }
+
+    const applyWhatsAppSettings = (settings: ReturnType<typeof whatsappService.getSettings>) => {
+      setAutoSend(settings.autoSendConfirmation);
+      setAutoReminderEnabled(settings.autoReminderEnabled);
+      setReminderLeadMinutes(settings.reminderMinutesBefore);
+      if (settings.phone) {
+        setPhoneInput(whatsappService.formatPhoneInput(settings.phone));
+      } else {
+        setPhoneInput('');
+      }
+    };
+
+    applyWhatsAppSettings(whatsappService.getSettings(barberId));
     setCancelNoticeMinutes(cancellationPolicyService.getPolicy(barberId));
     refreshPixSummary();
     refreshServicesSummary();
+
+    void whatsappService.fetchSettings(barberId).then((remote) => {
+      if (active) applyWhatsAppSettings(remote);
+    });
+    void cancellationPolicyService.fetchPolicy(barberId).then(({ minutes }) => {
+      if (active) setCancelNoticeMinutes(minutes);
+    });
+    void pixPaymentService.fetchSettings(barberId).then(() => {
+      if (active) refreshPixSummary();
+    });
+    void servicesService.fetchServicesByBarber(barberId).then(() => {
+      if (active) refreshServicesSummary();
+    });
+
     refreshStatus();
     loadLogs();
 
     return () => {
+      active = false;
       if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
     };
   }, [barberId]);
@@ -331,8 +353,17 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     e.preventDefault();
     setIsSavingAutomations(true);
     setAutomationsSaved(false);
+    setErrorMessage(null);
     try {
-      whatsappService.saveSettings(barberId, { autoSendConfirmation: autoSend });
+      const saveRes = await whatsappService.saveSettings(barberId, {
+        autoSendConfirmation: autoSend,
+        autoReminderEnabled,
+        reminderMinutesBefore: reminderLeadMinutes,
+      });
+      if (!saveRes.success && saveRes.error) {
+        setErrorMessage(saveRes.error);
+        return;
+      }
       await whatsappService.saveReminderSettings(barberId, {
         autoReminderEnabled,
         reminderMinutesBefore: reminderLeadMinutes,
@@ -345,9 +376,14 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     }
   };
 
-  const handleSaveCancellationPolicy = (e: React.FormEvent) => {
+  const handleSaveCancellationPolicy = async (e: React.FormEvent) => {
     e.preventDefault();
-    cancellationPolicyService.savePolicy(barberId, cancelNoticeMinutes);
+    setErrorMessage(null);
+    const res = await cancellationPolicyService.savePolicy(barberId, cancelNoticeMinutes);
+    if (!res.success) {
+      setErrorMessage(res.error || 'Não foi possível salvar a política de cancelamento.');
+      return;
+    }
     setPolicySaved(true);
     setTimeout(() => setPolicySaved(false), 2500);
   };

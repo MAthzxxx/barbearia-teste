@@ -184,6 +184,12 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ currentUser }) => {
   };
 
   useEffect(() => {
+    const barberId = currentUser.barberId;
+    if (!barberId) return;
+
+    void appointmentService.fetchBarberAppointments(barberId);
+    const unsubscribeRealtime = appointmentService.subscribeBarberRealtime(barberId);
+
     const handleAppointmentsChanged = () => {
       setNowMs(Date.now());
       setTick((t) => t + 1);
@@ -191,10 +197,11 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ currentUser }) => {
     window.addEventListener('barberstudio_appointments_updated', handleAppointmentsChanged);
     window.addEventListener('storage', handleAppointmentsChanged);
     return () => {
+      unsubscribeRealtime();
       window.removeEventListener('barberstudio_appointments_updated', handleAppointmentsChanged);
       window.removeEventListener('storage', handleAppointmentsChanged);
     };
-  }, []);
+  }, [currentUser.barberId]);
 
   // Fecha menu de 3 pontos ao clicar fora
   useEffect(() => {
@@ -210,9 +217,9 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ currentUser }) => {
   }, [selectedDateFilter, statusFilter, isHistoryView, searchQuery]);
 
   const allAppointments = useMemo(() => {
-    return appointmentService.getAll();
+    return appointmentService.getAll(currentUser.barberId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tick]);
+  }, [tick, currentUser.barberId]);
 
   // Mantém o modal de detalhes sincronizado caso o agendamento seja atualizado em tempo real
   useEffect(() => {
@@ -434,17 +441,20 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ currentUser }) => {
   const formatCurrency = (val: number) =>
     val.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
-  const handleUpdateStatus = (id: string, status: AppointmentStatus) => {
+  const handleUpdateStatus = async (id: string, status: AppointmentStatus) => {
     if (status === 'completed') {
       const apt = allAppointments.find((a) => a.id === id);
       if (apt) {
         if (appointmentService.isPaymentConfirmed(apt)) {
-          appointmentService.updateStatus(
+          const res = await appointmentService.updateStatus(
             apt.id,
             'completed',
             apt.paymentMethod || 'pix',
             apt.paidAmount !== undefined ? apt.paidAmount : apt.totalPrice
           );
+          if (!res.success && res.error) {
+            window.alert(res.error);
+          }
           refreshAppointments();
           return;
         }
@@ -453,45 +463,64 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ currentUser }) => {
         return;
       }
     }
-    appointmentService.updateStatus(id, status);
+    const res = await appointmentService.updateStatus(id, status);
+    if (!res.success && res.error) {
+      window.alert(res.error);
+    }
     refreshAppointments();
   };
 
-  const handleConfirmCompletionWithPayment = () => {
+  const handleConfirmCompletionWithPayment = async () => {
     if (!completingApt) return;
-    appointmentService.updateStatus(
+    const res = await appointmentService.updateStatus(
       completingApt.id,
       'completed',
       selectedPaymentMethod,
       completingApt.totalPrice
     );
+    if (!res.success && res.error) {
+      window.alert(res.error);
+      return;
+    }
     setCompletingApt(null);
     refreshAppointments();
   };
 
-  const handleConfirmPaymentReceipt = (apt: Appointment) => {
+  const handleConfirmPaymentReceipt = async (apt: Appointment) => {
     const confirmed = window.confirm(
       `Você já conferiu o recebimento de ${apt.totalPriceDisplay} (${apt.clientName}) na sua conta bancária?\n\nClique em OK para marcar este pagamento como Pago.`
     );
     if (!confirmed) return;
-    appointmentService.confirmPaymentByBarber(apt.id, 'pix', apt.totalPrice);
+    const res = await appointmentService.confirmPaymentByBarber(apt.id, 'pix', apt.totalPrice);
+    if (!res.success && res.error) {
+      window.alert(res.error);
+      return;
+    }
     if (selectedDetailApt?.id === apt.id) {
       setSelectedDetailApt(null);
     }
     refreshAppointments();
   };
 
-  const handleMarkRefundChecked = (apt: Appointment) => {
-    appointmentService.markRefundChecked(apt.id);
+  const handleMarkRefundChecked = async (apt: Appointment) => {
+    const res = await appointmentService.markRefundChecked(apt.id);
+    if (!res.success && res.error) {
+      window.alert(res.error);
+      return;
+    }
     if (selectedDetailApt?.id === apt.id) {
       setSelectedDetailApt(null);
     }
     refreshAppointments();
   };
 
-  const handleDelete = (id: string) => {
+  const handleDelete = async (id: string) => {
     if (window.confirm('Tem certeza que deseja excluir permanentemente este agendamento?')) {
-      appointmentService.delete(id);
+      const res = await appointmentService.delete(id);
+      if (!res.success && res.error) {
+        window.alert(res.error);
+        return;
+      }
       if (selectedDetailApt?.id === id) {
         setSelectedDetailApt(null);
       }
