@@ -285,54 +285,6 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ currentUser }) => {
     );
   }, [barberAppointments, nowMs]);
 
-  // Base de registros para os indicadores do cartão de resumo
-  const summaryMetrics = useMemo(() => {
-    const todayCompleted = barberAppointments.filter(
-      (a) => a.dateKey === todayKey && a.status === 'completed'
-    ).length;
-
-    if (selectedDateFilter) {
-      const dayList = barberAppointments.filter((a) => a.dateKey === selectedDateFilter);
-      const dayActivePending = dayList.filter(
-        (a) => a.status === 'confirmed' && isVisibleInMainAgenda(a, nowMs)
-      );
-      const receivedRevenue = dayList
-        .filter((a) => a.status !== 'cancelled' && appointmentService.isPaymentConfirmed(a))
-        .reduce((sum, a) => sum + (a.paidAmount !== undefined ? a.paidAmount : a.totalPrice), 0);
-      const projectedRevenue = dayActivePending
-        .filter((a) => !appointmentService.isPaymentConfirmed(a))
-        .reduce((sum, a) => sum + a.totalPrice, 0);
-
-      const dateLabel = selectedDateFilter === todayKey ? 'hoje' : formatShortDayMonth(selectedDateFilter);
-      return {
-        toAttend: dayActivePending.length,
-        completedToday: todayCompleted,
-        receivedRevenue,
-        projectedRevenue,
-        receivedPeriodLabel: dateLabel,
-        projectedPeriodLabel: dateLabel,
-      };
-    }
-
-    const todayAppointments = barberAppointments.filter((a) => a.dateKey === todayKey);
-    const receivedToday = todayAppointments
-      .filter((a) => a.status !== 'cancelled' && appointmentService.isPaymentConfirmed(a))
-      .reduce((sum, a) => sum + (a.paidAmount !== undefined ? a.paidAmount : a.totalPrice), 0);
-
-    const projectedUpcoming = activeMainPendingAppointments
-      .filter((a) => !appointmentService.isPaymentConfirmed(a))
-      .reduce((sum, a) => sum + a.totalPrice, 0);
-
-    return {
-      toAttend: activeMainPendingAppointments.length,
-      completedToday: todayCompleted,
-      receivedRevenue: receivedToday,
-      projectedRevenue: projectedUpcoming,
-      receivedPeriodLabel: 'hoje',
-      projectedPeriodLabel: 'próximos',
-    };
-  }, [barberAppointments, activeMainPendingAppointments, selectedDateFilter, todayKey, nowMs]);
-
   // Escopo do histórico (todos os registros do barbeiro, ou da data filtrada, preservando pendentes/concluídos/cancelados)
   const historyScopeAppointments = useMemo(() => {
     if (selectedDateFilter) {
@@ -437,9 +389,6 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ currentUser }) => {
     });
     return sorted[0]?.id || null;
   }, [activeMainPendingAppointments]);
-
-  const formatCurrency = (val: number) =>
-    val.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
   const handleUpdateStatus = async (id: string, status: AppointmentStatus) => {
     if (status === 'completed') {
@@ -828,8 +777,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ currentUser }) => {
   };
 
   return (
-    <div className="w-full max-w-3xl mx-auto flex-1 flex flex-col animate-fadeIn">
-      <div className="space-y-2.5">
+    <div className="max-w-3xl mx-auto space-y-2.5 pb-6 animate-fadeIn">
       {/* ================= 1. CABEÇALHO COMPACTO + HISTÓRICO DISCRETO + ÍCONES ================= */}
       <div className="flex items-center justify-between gap-2 px-0.5">
         <div className="min-w-0">
@@ -1117,57 +1065,6 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ currentUser }) => {
           )}
         </div>
       )}
-
-      </div>
-
-      {/* ================= 5. CARD DE INDICADORES (A ATENDER + ATENDIDOS HOJE + RECEBIDO HOJE) ================= */}
-      <div className="mt-auto pt-4">
-        <div className="bg-bg-card border border-border-discrete/80 rounded-2xl overflow-hidden">
-          <div className="grid grid-cols-2 divide-x divide-border-discrete/50 py-2 text-center">
-            <button
-              type="button"
-              onClick={() => {
-                setIsHistoryView(false);
-                setStatusFilter(statusFilter === 'confirmed' ? 'all' : 'confirmed');
-              }}
-              className="px-3 transition-opacity hover:opacity-90 active:scale-[0.98]"
-            >
-              <span className="text-[10px] uppercase tracking-wider font-semibold text-gold/90 block leading-none">
-                A atender
-              </span>
-              <span className="text-lg font-extrabold font-display text-gold mt-1 block leading-none">
-                {summaryMetrics.toAttend}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setIsHistoryView(false);
-                setStatusFilter(statusFilter === 'completed' ? 'all' : 'completed');
-              }}
-              className="px-3 transition-opacity hover:opacity-90 active:scale-[0.98]"
-            >
-              <span className="text-[10px] uppercase tracking-wider font-semibold text-emerald-400/90 block leading-none">
-                Atendidos hoje
-              </span>
-              <span className="text-lg font-extrabold font-display text-emerald-400 mt-1 block leading-none">
-                {summaryMetrics.completedToday}
-              </span>
-            </button>
-          </div>
-
-          {/* Rodapé financeiro enxuto: somente valor recebido */}
-          <div className="px-3.5 py-1.5 bg-bg-secondary/35 border-t border-border-discrete/50 flex items-center justify-between text-[11px]">
-            <span className="text-neutral-400">
-              Recebido {summaryMetrics.receivedPeriodLabel === 'hoje' ? 'hoje' : `(${summaryMetrics.receivedPeriodLabel})`}
-            </span>
-            <span className="font-bold text-emerald-400 font-display text-xs">
-              {formatCurrency(summaryMetrics.receivedRevenue)}
-            </span>
-          </div>
-        </div>
-      </div>
 
       {/* ================= MODAIS PRESERVADOS ================= */}
 

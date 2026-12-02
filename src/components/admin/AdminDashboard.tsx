@@ -85,33 +85,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   return (
     <div className="min-h-screen bg-bg-main text-text-primary selection:bg-gold selection:text-black flex flex-col">
-      {/* 1. Admin Topbar - Compact and responsive for all screen sizes */}
-      <header className="sticky top-0 z-40 bg-bg-card/95 backdrop-blur-md border-b border-border-discrete px-3.5 sm:px-6 py-2.5 sm:py-3">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-2.5">
+      {/* 1. Admin Topbar - Compact (~60px) minimalist mobile header; original desktop layout preserved */}
+      <header className="sticky top-0 z-40 bg-bg-card/95 backdrop-blur-md border-b border-border-discrete/80 h-[60px] md:h-auto px-3 md:px-6 md:py-3 flex items-center">
+        <div className="max-w-7xl w-full mx-auto flex items-center justify-between gap-2 md:gap-2.5">
           {/* Connected Barber Identity */}
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="relative shrink-0">
               <img
                 src={currentUser.imageUrl}
                 alt={currentUser.name}
-                className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl object-cover border-2 border-gold shadow-gold-sm"
+                className="w-[34px] h-[34px] md:w-10 md:h-10 rounded-full md:rounded-xl object-cover border border-gold/80 md:border-2 md:border-gold shadow-gold-sm"
               />
               <span
-                className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 border-2 border-black"
+                className="absolute bottom-0 right-0 md:-bottom-0.5 md:-right-0.5 w-2 h-2 md:w-3 md:h-3 rounded-full bg-emerald-500 border-[1.5px] md:border-2 border-black"
                 title="Barbeiro Conectado"
               />
             </div>
 
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <h1 className="text-xs sm:text-base font-bold text-text-primary font-display tracking-tight truncate max-w-[130px] sm:max-w-none">
+            <div className="min-w-0 flex flex-col justify-center">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h1 className="text-[13px] md:text-base font-semibold md:font-bold text-white md:text-text-primary font-display tracking-tight leading-tight truncate">
                   {currentUser.name}
                 </h1>
-                <span className="px-1.5 sm:px-2 py-0.5 rounded-full text-[8.5px] sm:text-[9px] font-bold uppercase tracking-wider bg-gold/15 text-gold border border-gold/30 shrink-0">
+                <span className="hidden md:inline-flex px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider bg-gold/15 text-gold border border-gold/30 shrink-0">
                   {currentUser.role}
                 </span>
               </div>
-              <p className="text-[10px] sm:text-[11px] text-[#A3A3A3] truncate">
+
+              {/* Mobile: nome da barbearia em dourado (sem "Painel Individual") */}
+              <p className="md:hidden text-[10.5px] font-medium text-gold leading-tight mt-0.5 truncate">
+                {barbershopName}
+              </p>
+
+              {/* Desktop: layout original preservado */}
+              <p className="hidden md:block text-[11px] text-[#A3A3A3] truncate">
                 {barbershopName} • Painel Individual
               </p>
             </div>
@@ -121,11 +128,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               onClick={onExit}
-              className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl text-[11px] sm:text-xs font-semibold bg-bg-secondary hover:bg-bg-card border border-border-discrete hover:border-gold/50 text-[#D4D4D4] hover:text-gold transition-all flex items-center gap-1.5 group shadow-sm active:scale-[0.98]"
+              className="px-2.5 md:px-3.5 py-1.5 md:py-2 rounded-lg md:rounded-xl text-[11px] md:text-xs font-semibold bg-bg-secondary hover:bg-bg-card border border-border-discrete hover:border-gold/50 text-[#D4D4D4] hover:text-gold transition-all flex items-center gap-1 md:gap-1.5 group shadow-sm active:scale-[0.98]"
             >
-              <span className="hidden sm:inline">Ver Site do Cliente</span>
-              <span className="sm:hidden">Site</span>
-              <ExternalLink className="w-3 h-3 sm:w-3.5 sm:h-3.5 group-hover:translate-x-0.5 transition-transform" />
+              <span className="hidden md:inline">Ver Site do Cliente</span>
+              <span className="md:hidden">Site</span>
+              <ExternalLink className="w-3 h-3 md:w-3.5 md:h-3.5 group-hover:translate-x-0.5 transition-transform" />
             </button>
 
             <button
@@ -139,11 +146,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 }
               }}
               disabled={isLoggingOut}
-              className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[11px] sm:text-xs font-semibold bg-bg-secondary hover:bg-rose-500/10 text-neutral-400 hover:text-rose-400 border border-border-discrete hover:border-rose-500/30 transition-colors flex items-center gap-1 active:scale-[0.98] disabled:opacity-60"
+              className="px-2 md:px-3 py-1.5 md:py-2 rounded-lg md:rounded-xl text-[11px] md:text-xs font-semibold bg-bg-secondary hover:bg-rose-500/10 text-neutral-400 hover:text-rose-400 border border-border-discrete hover:border-rose-500/30 transition-colors flex items-center gap-1 active:scale-[0.98] disabled:opacity-60"
               title="Encerrar sessão"
+              aria-label="Sair da conta"
             >
-              <LogOut className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-              <span className="hidden sm:inline">{isLoggingOut ? 'Saindo...' : 'Sair'}</span>
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">{isLoggingOut ? 'Saindo...' : 'Sair'}</span>
             </button>
           </div>
         </div>
@@ -175,13 +183,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       </nav>
 
       {/* 3. Main Dashboard Body - pb-28 ensures fixed mobile bottom bar never covers content */}
-      <main
-        className={`flex-1 max-w-7xl w-full mx-auto p-3.5 sm:p-6 ${
-          activeTab === 'agenda'
-            ? 'flex flex-col pb-[calc(88px+env(safe-area-inset-bottom))] md:pb-5'
-            : 'pb-28 md:pb-8'
-        }`}
-      >
+      <main className="flex-1 max-w-7xl w-full mx-auto p-3.5 sm:p-6 pb-28 md:pb-8">
         {activeTab === 'agenda' && <AdminAgenda currentUser={currentUser} />}
 
         {activeTab === 'billing' && <AdminBilling currentUser={currentUser} />}
