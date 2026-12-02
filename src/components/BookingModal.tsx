@@ -858,7 +858,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                   </div>
 
                   {/* Client Contact Info */}
-                  <div className="space-y-2.5 pt-2 border-t border-border-discrete/60">
+                  <div className="space-y-3.5 pt-2.5 border-t border-border-discrete/60">
                     {hasSavedProfile && (
                       <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-gold/10 border border-gold/25 text-[10.5px]">
                         <span className="text-gold-light font-medium">
@@ -875,7 +875,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                     )}
 
                     <div>
-                      <label className="block text-[11px] font-medium text-text-secondary mb-1">
+                      <label className="block text-xs font-medium text-text-secondary mb-1.5">
                         Seu Nome Completo
                       </label>
                       <input
@@ -883,12 +883,12 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                         placeholder="Ex: Gabriel Santos"
                         value={clientName}
                         onChange={(e) => setClientName(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg bg-bg-secondary border border-border-discrete text-xs text-text-primary focus:border-gold focus:outline-none"
+                        className="w-full min-h-[42px] px-3.5 py-2.5 rounded-lg bg-bg-secondary border border-border-discrete text-[13.2px] placeholder:text-[13.2px] text-text-primary focus:border-gold focus:outline-none"
                       />
                     </div>
 
                     <div>
-                      <label className="block text-[11px] font-medium text-text-secondary mb-1">
+                      <label className="block text-xs font-medium text-text-secondary mb-1.5">
                         Seu WhatsApp
                       </label>
                       <input
@@ -896,7 +896,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                         placeholder="(11) 99999-9999"
                         value={clientPhone}
                         onChange={(e) => setClientPhone(handlePhoneMask(e.target.value))}
-                        className="w-full px-3 py-2 rounded-lg bg-bg-secondary border border-border-discrete text-xs text-text-primary focus:border-gold focus:outline-none"
+                        className="w-full min-h-[42px] px-3.5 py-2.5 rounded-lg bg-bg-secondary border border-border-discrete text-[13.2px] placeholder:text-[13.2px] text-text-primary focus:border-gold focus:outline-none"
                       />
                     </div>
 
