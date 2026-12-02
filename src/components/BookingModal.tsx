@@ -606,7 +606,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                               <h4 className="text-xs sm:text-sm font-semibold text-text-primary truncate">
                                 {service.name}
                               </h4>
-                              <p className="text-[11px] text-[#A3A3A3] line-clamp-1 mt-0.5">
+                              <p className="text-[10px] text-[#A3A3A3] mt-0.5 leading-snug">
                                 {service.description}
                               </p>
                             </div>

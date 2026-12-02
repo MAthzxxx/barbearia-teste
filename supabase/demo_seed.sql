@@ -32,7 +32,7 @@ VALUES
   (
     'corte-masculino', 'carlos-silva', 'barber-studio',
     'Corte masculino',
-    'Corte personalizado com acabamento premium.',
+    'Corte personalizado e finalização.',
     45.00, 'R$ 45,00', 45, '45 min',
     'https://images.unsplash.com/photo-1622286342621-4bd786c2447c?auto=format&fit=crop&w=700&q=80',
     TRUE, TRUE, 1
@@ -40,7 +40,7 @@ VALUES
   (
     'barba-tradicional', 'carlos-silva', 'barber-studio',
     'Barba tradicional',
-    'Alinhamento, toalha quente e hidratação.',
+    'Alinhamento e toalha quente.',
     35.00, 'R$ 35,00', 30, '30 min',
     'https://images.unsplash.com/photo-1503951914875-452162b0f3f1?auto=format&fit=crop&w=700&q=80',
     FALSE, TRUE, 2
@@ -48,7 +48,7 @@ VALUES
   (
     'combo-corte-barba', 'carlos-silva', 'barber-studio',
     'Combo Corte + Barba',
-    'Corte e barba com acabamento completo.',
+    'Corte e barba completos.',
     70.00, 'R$ 70,00', 60, '60 min',
     'https://images.unsplash.com/photo-1585747860715-2ba37e788b70?auto=format&fit=crop&w=700&q=80',
     TRUE, TRUE, 3
@@ -56,7 +56,7 @@ VALUES
   (
     'sobrancelha', 'carlos-silva', 'barber-studio',
     'Sobrancelha',
-    'Design e alinhamento natural.',
+    'Design e alinhamento.',
     20.00, 'R$ 20,00', 15, '15 min',
     'https://images.unsplash.com/photo-1512496015851-a90fb38ba796?auto=format&fit=crop&w=700&q=80',
     FALSE, TRUE, 4
@@ -64,7 +64,7 @@ VALUES
   (
     'pigmentacao', 'carlos-silva', 'barber-studio',
     'Pigmentação',
-    'Correção de falhas e realce dos contornos.',
+    'Correção de falhas e contornos.',
     30.00, 'R$ 30,00', 30, '30 min',
     'https://images.unsplash.com/photo-1621605815971-fbc98d665033?auto=format&fit=crop&w=700&q=80',
     FALSE, TRUE, 5
@@ -74,7 +74,7 @@ VALUES
   (
     'corte-masculino', 'rafael-mendes', 'barber-studio',
     'Corte masculino',
-    'Corte personalizado com acabamento premium.',
+    'Corte personalizado e finalização.',
     40.00, 'R$ 40,00', 45, '45 min',
     'https://images.unsplash.com/photo-1622286342621-4bd786c2447c?auto=format&fit=crop&w=700&q=80',
     TRUE, TRUE, 1
@@ -82,7 +82,7 @@ VALUES
   (
     'barba-tradicional', 'rafael-mendes', 'barber-studio',
     'Barba tradicional',
-    'Alinhamento, toalha quente e hidratação.',
+    'Alinhamento e toalha quente.',
     35.00, 'R$ 35,00', 30, '30 min',
     'https://images.unsplash.com/photo-1503951914875-452162b0f3f1?auto=format&fit=crop&w=700&q=80',
     TRUE, TRUE, 2
@@ -90,7 +90,7 @@ VALUES
   (
     'combo-corte-barba', 'rafael-mendes', 'barber-studio',
     'Combo Corte + Barba',
-    'Corte e barba com acabamento completo.',
+    'Corte e barba completos.',
     68.00, 'R$ 68,00', 60, '60 min',
     'https://images.unsplash.com/photo-1585747860715-2ba37e788b70?auto=format&fit=crop&w=700&q=80',
     TRUE, TRUE, 3
@@ -98,7 +98,7 @@ VALUES
   (
     'sobrancelha', 'rafael-mendes', 'barber-studio',
     'Sobrancelha',
-    'Design e alinhamento natural.',
+    'Design e alinhamento.',
     15.00, 'R$ 15,00', 15, '15 min',
     'https://images.unsplash.com/photo-1512496015851-a90fb38ba796?auto=format&fit=crop&w=700&q=80',
     FALSE, TRUE, 4
@@ -106,7 +106,7 @@ VALUES
   (
     'pigmentacao', 'rafael-mendes', 'barber-studio',
     'Pigmentação',
-    'Correção de falhas e realce dos contornos.',
+    'Correção de falhas e contornos.',
     30.00, 'R$ 30,00', 30, '30 min',
     'https://images.unsplash.com/photo-1621605815971-fbc98d665033?auto=format&fit=crop&w=700&q=80',
     FALSE, TRUE, 5

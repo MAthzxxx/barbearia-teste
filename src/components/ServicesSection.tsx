@@ -78,8 +78,8 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
                   )}
                 </div>
 
-                {/* Description up to 2 lines without overlap */}
-                <p className="text-[11px] sm:text-xs text-[#BDBDBD] line-clamp-2 mt-1 leading-relaxed">
+                {/* Short description (10% smaller font, single line on desktop without ellipsis) */}
+                <p className="text-[10px] sm:text-[10.8px] text-[#BDBDBD] mt-1 leading-snug">
                   {service.description}
                 </p>
 

@@ -143,7 +143,7 @@ export const barbershopData: BarbershopConfig = {
     {
       id: "corte-masculino",
       name: "Corte masculino",
-      description: "Corte personalizado com acabamento premium.",
+      description: "Corte personalizado e finalização.",
       durationMinutes: 45,
       durationDisplay: "45 min",
       price: 40.0,
@@ -154,7 +154,7 @@ export const barbershopData: BarbershopConfig = {
     {
       id: "barba-tradicional",
       name: "Barba tradicional",
-      description: "Alinhamento, toalha quente e hidratação.",
+      description: "Alinhamento e toalha quente.",
       durationMinutes: 35,
       durationDisplay: "35 min",
       price: 30.0,
@@ -164,7 +164,7 @@ export const barbershopData: BarbershopConfig = {
     {
       id: "sobrancelha",
       name: "Sobrancelha",
-      description: "Design e alinhamento natural.",
+      description: "Design e alinhamento.",
       durationMinutes: 15,
       durationDisplay: "15 min",
       price: 15.0,
@@ -174,7 +174,7 @@ export const barbershopData: BarbershopConfig = {
     {
       id: "pigmentacao",
       name: "Pigmentação",
-      description: "Correção de falhas e realce dos contornos.",
+      description: "Correção de falhas e contornos.",
       durationMinutes: 30,
       durationDisplay: "30 min",
       price: 25.0,
