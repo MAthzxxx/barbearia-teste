@@ -12,7 +12,6 @@ import {
   User,
   Scissors,
   Copy,
-  ShieldCheck,
   Loader2,
   AlertCircle,
   QrCode,
@@ -195,7 +194,6 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     return saved ? saved.rememberDevice : true;
   });
   const [hasSavedProfile, setHasSavedProfile] = useState<boolean>(() => Boolean(clientAreaService.getSavedProfile()));
-  const [tokenCopied, setTokenCopied] = useState<boolean>(false);
   const [isCompletedPreview, setIsCompletedPreview] = useState(false);
   const [createdAppointment, setCreatedAppointment] = useState<Appointment | null>(null);
   const [whatsappStatus, setWhatsappStatus] = useState<'idle' | 'sending' | 'sent' | 'unavailable' | 'failed'>('idle');
@@ -286,7 +284,6 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     setStep(1);
     setIsCompletedPreview(false);
     setCreatedAppointment(null);
-    setTokenCopied(false);
     setWhatsappStatus('idle');
     setPaymentChoice('venue');
     setPixCharge(null);
@@ -1185,58 +1182,40 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                 </div>
               </div>
 
-              {createdAppointment?.managementToken && (
-                <div className="p-2.5 rounded-xl bg-bg-secondary/70 border border-gold/25 flex items-center justify-between gap-2 text-left">
-                  <div className="min-w-0">
-                    <span className="text-[10px] text-gold-light font-semibold flex items-center gap-1">
-                      <ShieldCheck className="w-3 h-3 shrink-0" />
-                      <span>Token individual da reserva</span>
-                    </span>
-                    <span className="font-mono text-xs font-bold text-text-primary tracking-wider block mt-0.5 truncate">
-                      {createdAppointment.managementToken}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(createdAppointment.managementToken || '');
-                      setTokenCopied(true);
-                      setTimeout(() => setTokenCopied(false), 2000);
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg bg-bg-card hover:bg-neutral-800 border border-border-discrete text-[10.5px] font-semibold text-gold flex items-center gap-1 shrink-0 transition-colors"
-                  >
-                    {tokenCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                    <span>{tokenCopied ? 'Copiado' : 'Copiar'}</span>
-                  </button>
-                </div>
-              )}
-
               {/* Status real do envio automático pelo WhatsApp */}
               {whatsappStatus === 'sent' && (
-                <div className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full bg-[#25D366]/10 border border-[#25D366]/30 text-[11px] font-medium text-[#25D366]">
-                  <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                  <span>Confirmação enviada pelo WhatsApp</span>
+                <div className="pt-1 flex justify-center">
+                  <div className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full bg-[#25D366]/10 border border-[#25D366]/30 text-[11px] font-medium text-[#25D366]">
+                    <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Confirmação enviada pelo WhatsApp</span>
+                  </div>
                 </div>
               )}
 
               {whatsappStatus === 'sending' && (
-                <div className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full bg-bg-secondary border border-border-discrete text-[11px] font-medium text-[#A3A3A3]">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-gold shrink-0" />
-                  <span>Enviando confirmação pelo WhatsApp...</span>
+                <div className="pt-1 flex justify-center">
+                  <div className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full bg-bg-secondary border border-border-discrete text-[11px] font-medium text-[#A3A3A3]">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-gold shrink-0" />
+                    <span>Enviando confirmação pelo WhatsApp...</span>
+                  </div>
                 </div>
               )}
 
               {whatsappStatus === 'unavailable' && (
-                <div className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full bg-bg-secondary border border-border-discrete text-[11px] font-medium text-[#A3A3A3]">
-                  <MessageCircle className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-                  <span>Envio automático por WhatsApp pendente no momento</span>
+                <div className="pt-1 flex justify-center">
+                  <div className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full bg-bg-secondary border border-border-discrete text-[11px] font-medium text-[#A3A3A3]">
+                    <MessageCircle className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+                    <span>Envio automático por WhatsApp pendente no momento</span>
+                  </div>
                 </div>
               )}
 
               {whatsappStatus === 'failed' && (
-                <div className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-[11px] font-medium text-amber-300">
-                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                  <span>Não foi possível enviar a confirmação pelo WhatsApp</span>
+                <div className="pt-1 flex justify-center">
+                  <div className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-[11px] font-medium text-amber-300">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Não foi possível enviar a confirmação pelo WhatsApp</span>
+                  </div>
                 </div>
               )}
             </div>
