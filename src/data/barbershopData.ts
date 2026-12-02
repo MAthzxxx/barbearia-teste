@@ -66,7 +66,7 @@ export interface BarbershopConfig {
 
 export const barbershopData: BarbershopConfig = {
   name: "Barber Studio",
-  slogan: "Cortes clássicos, barboterapia e cuidados masculinos exclusivos",
+  slogan: "Cortes, barba e cuidados masculinos.",
   description: "Ambiente sofisticado com profissionais dedicados ao alinhamento perfeito do seu visual, unindo tradição, precisão e bem-estar.",
   bannerImage: "https://images.unsplash.com/photo-1585747860715-2ba37e788b70?auto=format&fit=crop&w=1600&q=80",
   logoText: "BS",
@@ -143,7 +143,7 @@ export const barbershopData: BarbershopConfig = {
     {
       id: "corte-masculino",
       name: "Corte masculino",
-      description: "Lavagem especial, corte personalizado com tesoura ou máquina e finalização com pomada premium.",
+      description: "Corte personalizado com acabamento premium.",
       durationMinutes: 45,
       durationDisplay: "45 min",
       price: 40.0,
@@ -154,7 +154,7 @@ export const barbershopData: BarbershopConfig = {
     {
       id: "barba-tradicional",
       name: "Barba tradicional",
-      description: "Alinhamento com navalha, toalha quente aromática, hidratação profunda e massagem facial relaxante.",
+      description: "Alinhamento, toalha quente e hidratação.",
       durationMinutes: 35,
       durationDisplay: "35 min",
       price: 30.0,
@@ -164,7 +164,7 @@ export const barbershopData: BarbershopConfig = {
     {
       id: "sobrancelha",
       name: "Sobrancelha",
-      description: "Design limpo e natural com pinça ou lâmina, harmonizando com o desenho e formato do seu rosto.",
+      description: "Design e alinhamento natural.",
       durationMinutes: 15,
       durationDisplay: "15 min",
       price: 15.0,
@@ -174,7 +174,7 @@ export const barbershopData: BarbershopConfig = {
     {
       id: "pigmentacao",
       name: "Pigmentação",
-      description: "Correção de falhas e realce de linhas na barba ou cabelo com pigmentos naturais de alta durabilidade.",
+      description: "Correção de falhas e realce dos contornos.",
       durationMinutes: 30,
       durationDisplay: "30 min",
       price: 25.0,

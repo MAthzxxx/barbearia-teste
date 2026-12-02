@@ -11,8 +11,6 @@ import {
   Scissors,
   Check,
   AlertTriangle,
-  ShieldCheck,
-  KeyRound,
   Trash2,
   XCircle,
   CheckCircle2,
@@ -52,11 +50,6 @@ export const ClientAreaModal: React.FC<ClientAreaModalProps> = ({
   const [editPhone, setEditPhone] = useState('');
   const [editFeedback, setEditFeedback] = useState<string | null>(null);
 
-  // Desbloqueio seguro via token individual da reserva
-  const [tokenInput, setTokenInput] = useState('');
-  const [tokenError, setTokenError] = useState<string | null>(null);
-  const [tokenSuccess, setTokenSuccess] = useState<string | null>(null);
-
   // Modal de confirmação de cancelamento
   const [cancelTarget, setCancelTarget] = useState<Appointment | null>(null);
   const [isCancelling, setIsCancelling] = useState(false);
@@ -90,8 +83,6 @@ export const ClientAreaModal: React.FC<ClientAreaModalProps> = ({
       setConfirmLogout(false);
       setActionBanner(null);
       setEditFeedback(null);
-      setTokenError(null);
-      setTokenSuccess(null);
       loadClientState();
     }
   }, [isOpen, initialSection]);
@@ -175,30 +166,6 @@ export const ClientAreaModal: React.FC<ClientAreaModalProps> = ({
     setEditPhone('');
     setEditFeedback('Seus dados pessoais foram removidos deste dispositivo.');
     setTimeout(() => setEditFeedback(null), 3000);
-  };
-
-  const handleUnlockByToken = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setTokenError(null);
-    setTokenSuccess(null);
-
-    const trimmed = tokenInput.trim().toUpperCase();
-    if (trimmed.length < 8) {
-      setTokenError('Informe um token individual válido (ex: RSV-XXXX-XXXX-XXXX).');
-      return;
-    }
-
-    const found = await appointmentService.findByManagementToken(trimmed);
-    if (!found || !found.managementToken) {
-      setTokenError('Nenhuma reserva encontrada para o token informado.');
-      return;
-    }
-
-    clientAreaService.saveBookingToken(found.id, found.managementToken);
-    setTokenInput('');
-    setTokenSuccess('Reserva vinculada com sucesso neste dispositivo.');
-    loadClientState();
-    setTimeout(() => setTokenSuccess(null), 3000);
   };
 
   const handleConfirmCancellation = async () => {
@@ -380,45 +347,13 @@ export const ClientAreaModal: React.FC<ClientAreaModalProps> = ({
     );
   };
 
-  const renderTokenUnlockBox = () => (
-    <form
-      onSubmit={handleUnlockByToken}
-      className="p-3 rounded-xl bg-bg-secondary/50 border border-border-discrete/80 space-y-2"
-    >
-      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-text-primary">
-        <KeyRound className="w-3.5 h-3.5 text-gold shrink-0" />
-        <span>Consultar reserva por token individual</span>
-      </div>
-      <p className="text-[10.5px] text-[#A3A3A3] leading-relaxed">
-        Por segurança, o acesso a reservas exige o token individual gerado no agendamento (nunca apenas o telefone).
-      </p>
-      <div className="flex items-center gap-2">
-        <input
-          type="text"
-          placeholder="Ex: RSV-A1B2-C3D4-E5F6"
-          value={tokenInput}
-          onChange={(e) => setTokenInput(e.target.value.toUpperCase())}
-          className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-bg-card border border-border-discrete text-xs font-mono text-text-primary placeholder:text-neutral-600 focus:border-gold focus:outline-none"
-        />
-        <button
-          type="submit"
-          className="px-3 py-1.5 rounded-lg bg-gold hover:bg-gold-light text-black font-bold text-[11px] transition-colors shrink-0"
-        >
-          Acessar
-        </button>
-      </div>
-      {tokenError && <p className="text-[10.5px] text-rose-400">{tokenError}</p>}
-      {tokenSuccess && <p className="text-[10.5px] text-emerald-400">{tokenSuccess}</p>}
-    </form>
-  );
-
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
       {/* Backdrop */}
       <div className="absolute inset-0" onClick={onClose} />
 
       {/* Container Principal da Área do Cliente */}
-      <div className="relative w-full sm:max-w-lg bg-bg-card border-t sm:border border-border-discrete rounded-t-3xl sm:rounded-2xl shadow-2xl z-10 flex flex-col max-h-[90dvh] sm:max-h-[88vh] overflow-hidden">
+      <div className="relative w-full sm:max-w-lg bg-bg-card border-t sm:border border-border-discrete rounded-t-3xl sm:rounded-2xl shadow-2xl z-10 flex flex-col h-auto max-h-[85dvh] sm:max-h-[84vh] overflow-hidden">
         {/* Top Gold Accent */}
         <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-transparent via-gold to-transparent z-20" />
 
@@ -477,7 +412,7 @@ export const ClientAreaModal: React.FC<ClientAreaModalProps> = ({
         </div>
 
         {/* Corpo com Scroll */}
-        <div className="flex-1 overflow-y-auto no-scrollbar p-4 sm:p-5 space-y-4 min-h-0">
+        <div className="flex-1 overflow-y-auto no-scrollbar p-4 sm:p-5 space-y-3.5 min-h-0">
           {/* Alerta de feedback de ação */}
           {actionBanner && (
             <div
@@ -662,9 +597,6 @@ export const ClientAreaModal: React.FC<ClientAreaModalProps> = ({
                   </div>
                 )}
               </div>
-
-              {/* Acesso via token individual */}
-              {renderTokenUnlockBox()}
             </div>
           )}
 
@@ -703,7 +635,7 @@ export const ClientAreaModal: React.FC<ClientAreaModalProps> = ({
 
                 if (list.length === 0) {
                   return (
-                    <div className="text-center py-8 px-4 space-y-3 bg-bg-secondary/40 rounded-2xl border border-border-discrete">
+                    <div className="text-center py-7 px-4 space-y-3 bg-bg-secondary/40 rounded-2xl border border-border-discrete">
                       <div className="w-11 h-11 rounded-full bg-gold/10 text-gold flex items-center justify-center mx-auto border border-gold/30">
                         <Calendar className="w-5 h-5" />
                       </div>
@@ -713,12 +645,12 @@ export const ClientAreaModal: React.FC<ClientAreaModalProps> = ({
                             ? 'Nenhum próximo atendimento'
                             : section === 'history'
                             ? 'Nenhum atendimento no histórico'
-                            : 'Nenhum agendamento vinculado'}
+                            : 'Nenhum agendamento encontrado'}
                         </p>
                         <p className="text-xs text-[#A3A3A3] mt-1 max-w-xs mx-auto leading-relaxed">
                           {section === 'history'
                             ? 'Seus atendimentos concluídos, cancelados ou anteriores aparecerão aqui.'
-                            : 'Agende um horário ou informe o token individual da sua reserva abaixo.'}
+                            : 'Seus agendamentos aparecerão aqui.'}
                         </p>
                       </div>
 
@@ -738,9 +670,6 @@ export const ClientAreaModal: React.FC<ClientAreaModalProps> = ({
 
                 return <div className="space-y-2.5">{list.map(renderAppointmentCard)}</div>;
               })()}
-
-              {/* Acesso por token individual */}
-              {renderTokenUnlockBox()}
             </div>
           )}
 
@@ -812,11 +741,7 @@ export const ClientAreaModal: React.FC<ClientAreaModalProps> = ({
         </div>
 
         {/* Rodapé discreto */}
-        <div className="px-4 sm:px-5 py-3 border-t border-border-discrete/60 bg-bg-card shrink-0 flex items-center justify-between gap-2 text-[10px] text-[#A3A3A3]">
-          <span className="inline-flex items-center gap-1.5 text-neutral-400">
-            <ShieldCheck className="w-3.5 h-3.5 text-gold shrink-0" />
-            <span>Acesso protegido por token individual</span>
-          </span>
+        <div className="px-4 sm:px-5 py-2.5 border-t border-border-discrete/60 bg-bg-card shrink-0 flex items-center justify-end text-[11px] text-[#A3A3A3]">
           <button
             type="button"
             onClick={onClose}

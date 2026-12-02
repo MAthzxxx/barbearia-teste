@@ -113,22 +113,16 @@ export const BannerAndHeader: React.FC<BannerAndHeaderProps> = ({
             {config.name}
           </h1>
 
-          {/* Slogan / Título da página inicial */}
-          {config.slogan && (
-            <p className="mt-0.5 text-xs text-gold font-medium tracking-wide">
-              {config.slogan}
-            </p>
-          )}
-
-          {/* Descrição personalizável da página inicial */}
-          {config.description && (
-            <p className="mt-1 text-[11px] sm:text-xs text-[#A3A3A3] max-w-md leading-relaxed line-clamp-2">
-              {config.description}
-            </p>
-          )}
+          {/* Subtítulo único em dourado */}
+          <p className="mt-1 text-[10.5px] text-gold font-medium tracking-wide text-center">
+            {!config.slogan ||
+            config.slogan === 'Cortes clássicos, barboterapia e cuidados masculinos exclusivos'
+              ? 'Cortes, barba e cuidados masculinos.'
+              : config.slogan}
+          </p>
 
           {/* Status & Hours Badge (Technical timezone removed) */}
-          <div className="mt-2 flex items-center justify-center gap-2">
+          <div className="mt-2.5 flex items-center justify-center gap-2">
             <span
               className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border ${
                 status.isOpen
@@ -151,7 +145,7 @@ export const BannerAndHeader: React.FC<BannerAndHeaderProps> = ({
           </div>
 
           {/* Prominent Booking CTA Button */}
-          <div className="w-full max-w-sm mt-3.5 px-2">
+          <div className="w-full max-w-sm mt-3 px-2">
             <button
               onClick={onBookNow}
               className="group relative w-full py-3 sm:py-3.5 px-5 rounded-xl font-bold text-xs sm:text-sm text-black bg-gradient-to-r from-gold via-gold-light to-gold shadow-gold-md hover:shadow-gold-glow transition-all duration-300 hover:scale-[1.01] active:scale-[0.98] flex items-center justify-center gap-2 overflow-hidden"
