@@ -111,15 +111,84 @@ class WhatsAppService {
   private sentCancellationIds = new Set<string>();
 
   /**
-   * Consulta o status de conexão da instância do barbeiro na Evolution API local
+   * Resolve a URL base do backend de integração WhatsApp:
+   * - Em produção (Vercel): usa VITE_BACKEND_TUNNEL_URL (Cloudflare Tunnel apontando para server/index.js).
+   * - Em desenvolvimento local (localhost): usa o proxy local (/api/whatsapp) se a variável não estiver definida.
+   */
+  private resolveEndpointUrl(endpointPath: string): string | null {
+    const tunnelBase = (import.meta.env.VITE_BACKEND_TUNNEL_URL || '').trim().replace(/\/+$/, '');
+    const normalizedPath = endpointPath.startsWith('/') ? endpointPath : `/${endpointPath}`;
+
+    if (tunnelBase) {
+      if (tunnelBase.endsWith('/api/whatsapp')) {
+        return `${tunnelBase}${normalizedPath}`;
+      }
+      return `${tunnelBase}/api/whatsapp${normalizedPath}`;
+    }
+
+    if (typeof window !== 'undefined') {
+      const host = window.location.hostname;
+      if (host === 'localhost' || host === '127.0.0.1') {
+        return `/api/whatsapp${normalizedPath}`;
+      }
+      return null;
+    }
+
+    return `/api/whatsapp${normalizedPath}`;
+  }
+
+  /**
+   * Obtém o cabeçalho Authorization com o JWT real do profissional autenticado no Supabase Auth.
+   */
+  private async getRequestHeaders(includeJsonContentType: boolean = false): Promise<Record<string, string>> {
+    const headers: Record<string, string> = {};
+    if (includeJsonContentType) {
+      headers['Content-Type'] = 'application/json';
+    }
+
+    if (supabase) {
+      try {
+        const { data } = await supabase.auth.getSession();
+        const accessToken = data?.session?.access_token;
+        if (accessToken) {
+          headers['Authorization'] = `Bearer ${accessToken}`;
+        }
+      } catch {
+        // Segue sem header quando visitante público (usa managementToken da reserva)
+      }
+    }
+
+    return headers;
+  }
+
+  private async safeParseJson(res: Response): Promise<any | null> {
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      return null;
+    }
+    try {
+      return await res.json();
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Consulta o status de conexão da instância do barbeiro na Evolution API via backend seguro
    */
   public async getStatus(barberId: string): Promise<WhatsAppConnectionState> {
+    const url = this.resolveEndpointUrl(`/status?barberId=${encodeURIComponent(barberId)}`);
+    if (!url) {
+      return { connected: false, state: 'close', instanceName: `barber-${barberId}` };
+    }
+
     try {
-      const res = await fetch(`/api/whatsapp/status?barberId=${encodeURIComponent(barberId)}`);
-      if (!res.ok) {
+      const headers = await this.getRequestHeaders(false);
+      const res = await fetch(url, { method: 'GET', headers });
+      const data = await this.safeParseJson(res);
+      if (!res.ok || !data) {
         return { connected: false, state: 'close', instanceName: `barber-${barberId}` };
       }
-      const data = await res.json();
       return {
         connected: Boolean(data.connected),
         state: data.state || 'close',
@@ -138,14 +207,32 @@ class WhatsAppService {
     barberId: string,
     phone: string
   ): Promise<{ success: boolean; pairingCode?: string; alreadyConnected?: boolean; error?: string }> {
+    const url = this.resolveEndpointUrl('/pair');
+    if (!url) {
+      return {
+        success: false,
+        error:
+          'Servidor do WhatsApp não configurado neste domínio. Configure VITE_BACKEND_TUNNEL_URL na Vercel apontando para o Cloudflare Tunnel.',
+      };
+    }
+
     try {
-      const res = await fetch('/api/whatsapp/pair', {
+      const headers = await this.getRequestHeaders(true);
+      const res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ barberId, phone }),
       });
 
-      const data = await res.json();
+      const data = await this.safeParseJson(res);
+      if (!data) {
+        return {
+          success: false,
+          error:
+            'Erro de conexão com o servidor da Evolution API. Verifique se o backend local e o Cloudflare Tunnel estão ativos.',
+        };
+      }
+
       if (res.ok && data.success && data.alreadyConnected) {
         return { success: true, alreadyConnected: true };
       }
@@ -160,7 +247,11 @@ class WhatsAppService {
       };
     } catch (err: any) {
       console.error('[WhatsApp Service] Erro ao parear:', err);
-      return { success: false, error: 'Erro de conexão com o servidor da Evolution API' };
+      return {
+        success: false,
+        error:
+          'Erro de conexão com o servidor da Evolution API. Verifique se o backend local e o Cloudflare Tunnel estão ativos.',
+      };
     }
   }
 
@@ -168,10 +259,14 @@ class WhatsAppService {
    * Desconecta a sessão do WhatsApp do barbeiro na Evolution API
    */
   public async disconnect(barberId: string): Promise<boolean> {
+    const url = this.resolveEndpointUrl('/disconnect');
+    if (!url) return false;
+
     try {
-      const res = await fetch('/api/whatsapp/disconnect', {
+      const headers = await this.getRequestHeaders(true);
+      const res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ barberId }),
       });
       return res.ok;
@@ -305,12 +400,19 @@ class WhatsAppService {
       return { sent: false, reason: 'DUPLICATE_PREVENTED' };
     }
 
+    const url = this.resolveEndpointUrl('/send-confirmation');
+    if (!url) {
+      return { sent: false, reason: 'WHATSAPP_NOT_CONNECTED' };
+    }
+
     try {
-      const res = await fetch('/api/whatsapp/send-confirmation', {
+      const headers = await this.getRequestHeaders(true);
+      const res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           barberId,
+          managementToken: appointment.managementToken,
           clientName: appointment.clientName,
           clientPhone: appointment.clientPhone,
           services: appointment.services,
@@ -322,7 +424,10 @@ class WhatsAppService {
         }),
       });
 
-      const data = await res.json();
+      const data = await this.safeParseJson(res);
+      if (!data) {
+        return { sent: false, reason: 'NETWORK_ERROR' };
+      }
 
       if (res.ok && data.sent) {
         this.sentConfirmationIds.add(appointment.id);
@@ -392,12 +497,19 @@ class WhatsAppService {
       return { sent: false, reason: 'DUPLICATE_PREVENTED' };
     }
 
+    const url = this.resolveEndpointUrl('/send-cancellation');
+    if (!url) {
+      return { sent: false, reason: 'WHATSAPP_NOT_CONNECTED' };
+    }
+
     try {
-      const res = await fetch('/api/whatsapp/send-cancellation', {
+      const headers = await this.getRequestHeaders(true);
+      const res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           barberId,
+          managementToken: appointment.managementToken,
           clientName: appointment.clientName,
           clientPhone: appointment.clientPhone,
           services: appointment.services,
@@ -409,7 +521,10 @@ class WhatsAppService {
         }),
       });
 
-      const data = await res.json();
+      const data = await this.safeParseJson(res);
+      if (!data) {
+        return { sent: false, reason: 'NETWORK_ERROR' };
+      }
 
       if (res.ok && data.sent) {
         this.sentCancellationIds.add(appointment.id);
@@ -583,39 +698,43 @@ class WhatsAppService {
     };
 
     // Mescla logs/jobs do agendador local da Evolution API quando disponível
-    try {
-      const res = await fetch(
-        `/api/whatsapp/reminders/settings?barberId=${encodeURIComponent(barberId)}`
-      );
-      if (res.ok) {
-        const proxyData = await res.json();
-        const proxyLogs: WhatsAppDeliveryLog[] = Array.isArray(proxyData?.logs)
-          ? proxyData.logs
-          : [];
-        const proxyJobs: WhatsAppReminderJob[] = Array.isArray(proxyData?.jobs)
-          ? proxyData.jobs
-          : [];
+    const reminderSettingsUrl = this.resolveEndpointUrl(
+      `/reminders/settings?barberId=${encodeURIComponent(barberId)}`
+    );
+    if (reminderSettingsUrl) {
+      try {
+        const headers = await this.getRequestHeaders(false);
+        const res = await fetch(reminderSettingsUrl, { method: 'GET', headers });
+        const proxyData = await this.safeParseJson(res);
+        if (res.ok && proxyData) {
+          const proxyLogs: WhatsAppDeliveryLog[] = Array.isArray(proxyData?.logs)
+            ? proxyData.logs
+            : [];
+          const proxyJobs: WhatsAppReminderJob[] = Array.isArray(proxyData?.jobs)
+            ? proxyData.jobs
+            : [];
 
-        const jobsMap = new Map<string, WhatsAppReminderJob>();
-        for (const j of [...proxyJobs, ...dbJobs]) {
-          jobsMap.set(j.appointmentId, j);
+          const jobsMap = new Map<string, WhatsAppReminderJob>();
+          for (const j of [...proxyJobs, ...dbJobs]) {
+            jobsMap.set(j.appointmentId, j);
+          }
+
+          const logsMap = new Map<string, WhatsAppDeliveryLog>();
+          for (const l of [...dbLogs, ...proxyLogs]) {
+            logsMap.set(l.id, l);
+          }
+
+          return {
+            settings,
+            jobs: Array.from(jobsMap.values()),
+            logs: Array.from(logsMap.values()).sort(
+              (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+            ),
+          };
         }
-
-        const logsMap = new Map<string, WhatsAppDeliveryLog>();
-        for (const l of [...dbLogs, ...proxyLogs]) {
-          logsMap.set(l.id, l);
-        }
-
-        return {
-          settings,
-          jobs: Array.from(jobsMap.values()),
-          logs: Array.from(logsMap.values()).sort(
-            (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-          ),
-        };
+      } catch {
+        // Em produção sem túnel ativo, usa os dados do Supabase sem erro
       }
-    } catch {
-      // Em produção (Cloudflare/Vercel sem proxy local), usa os dados do Supabase sem erro
     }
 
     return {
@@ -634,14 +753,18 @@ class WhatsAppService {
   ): Promise<WhatsAppReminderSettings | null> {
     const saved = await this.saveSettings(barberId, partial);
 
-    try {
-      await fetch('/api/whatsapp/reminders/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ barberId, ...partial }),
-      });
-    } catch {
-      // Proxy local opcional em ambiente remoto
+    const url = this.resolveEndpointUrl('/reminders/settings');
+    if (url) {
+      try {
+        const headers = await this.getRequestHeaders(true);
+        await fetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ barberId, ...partial }),
+        });
+      } catch {
+        // Proxy local opcional em ambiente remoto
+      }
     }
 
     return {
@@ -659,15 +782,20 @@ class WhatsAppService {
     appointment: Appointment,
     barbershopName: string = 'Barber Studio'
   ): Promise<void> {
+    const url = this.resolveEndpointUrl('/reminders/sync-appointment');
+    if (!url) return;
+
     try {
-      await fetch('/api/whatsapp/reminders/sync-appointment', {
+      const headers = await this.getRequestHeaders(true);
+      await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           id: appointment.id,
           barberId: appointment.barberId || 'carlos-silva',
           barberName: appointment.barberName,
           barbershopName,
+          managementToken: appointment.managementToken,
           clientName: appointment.clientName,
           clientPhone: appointment.clientPhone,
           services: appointment.services,
@@ -685,10 +813,14 @@ class WhatsAppService {
   }
 
   public async deleteAppointmentReminder(appointmentId: string): Promise<void> {
+    const url = this.resolveEndpointUrl('/reminders/delete-appointment');
+    if (!url) return;
+
     try {
-      await fetch('/api/whatsapp/reminders/delete-appointment', {
+      const headers = await this.getRequestHeaders(true);
+      await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ appointmentId }),
       });
     } catch {

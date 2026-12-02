@@ -366,10 +366,13 @@ export function createReminderScheduler({
     return { ok: true, job: jobRecord };
   }
 
-  function deleteAppointment(appointmentId) {
+  function deleteAppointment(appointmentId, ownerBarberId = null) {
     const store = loadStore();
     const job = store.jobs.find((j) => j.appointmentId === appointmentId);
     if (!job) return { ok: true, removed: false };
+    if (ownerBarberId && job.barberId !== ownerBarberId) {
+      return { ok: false, forbidden: true, error: 'Acesso negado a este agendamento.' };
+    }
 
     if (job.reminderStatus !== 'sent') {
       job.appointmentStatus = 'cancelled';
